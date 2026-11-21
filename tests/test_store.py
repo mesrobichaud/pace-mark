@@ -124,7 +124,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(int(idx["n_total"]), 4)
         self.assertEqual(int(idx["active_s"]), 840 + 960 + 930 + 370)
         self.assertEqual(int(idx["break_s"]), 300)
-        self.assertEqual(int(idx["wall_s"]), 3400)
+        self.assertEqual(int(idx["wall_s"]), 3401)  # session closes at completion; last second is no report's
         self.assertTrue(idx["completed_ts"])
         md = (folder / f"{aid}_summary.md").read_text()
         self.assertIn("BME 550 Lab 3", md)

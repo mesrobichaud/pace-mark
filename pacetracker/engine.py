@@ -242,7 +242,8 @@ class Assignment:
         return float(sum(r.active_s for r in self.reports))
 
     def active_total(self, now: float) -> float:
-        return self.active_finished() + self.t_cur(now)
+        """A_active = Σt_i + t_cur. Time after the last report (r = 0) belongs to no report."""
+        return self.active_finished() + (self.t_cur(now) if self.in_progress else 0.0)
 
     def wall_total(self, now: Optional[float] = None) -> float:
         return sum(s.wall(now) for s in self.sessions)
@@ -668,6 +669,8 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict
         "sessions": sessions,
         "first_half_mean_s": statistics.mean(first) if first else None,
         "second_half_mean_s": statistics.mean(second) if second else None,
+        "half_change_s": (statistics.mean(second) - statistics.mean(first)) if first and second else None,
+        "remaining": a.remaining,
         "cumulative_balance": cum_balance,
         "report_rows": [r.to_dict() for r in a.reports],
         "break_rows": [b.to_dict(a.id) for b in breaks],
