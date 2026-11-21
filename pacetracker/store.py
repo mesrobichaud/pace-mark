@@ -245,6 +245,13 @@ class Store:
                 ts_ms = max(ts_ms, a.last_ts * 1000)  # keep the log monotonic
             ev = {"event_id": len(a.events) + 1, "assignment_id": aid, "session_id": 0,
                   "timestamp": ms_to_iso(ts_ms), "event_type": event_type, "payload": payload or {}}
+            # The uid set is in memory only. After a server restart, a retried event is an exact
+            # repeat of the last stored one (same client timestamp to the ms, type and payload).
+            last = a.events[-1] if a.events else None
+            if uid and last and (last["event_type"], last["timestamp"], last["payload"]) == \
+                    (ev["event_type"], ev["timestamp"], ev["payload"]):
+                seen.add(uid)
+                return a, False
             # Validate on a fresh replay so a rejected event cannot corrupt in-memory state.
             trial = Assignment.replay(a.events)
             trial.apply(ev)

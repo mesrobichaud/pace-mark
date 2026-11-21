@@ -77,6 +77,12 @@ class StoreTests(unittest.TestCase):
         self.store.append_event(aid, engine.SESSION_START, {}, ts_ms=(T0 + 100) * MS, uid="u1")
         _, new = self.store.append_event(aid, engine.SESSION_START, {}, ts_ms=(T0 + 100) * MS, uid="u1")
         self.assertFalse(new)
+        # retry after a server restart (in-memory uid set lost) is still deduplicated
+        restarted = Store(self.dir)
+        _, new = restarted.append_event(aid, engine.SESSION_START, {}, ts_ms=(T0 + 100) * MS, uid="u1")
+        self.assertFalse(new)
+        self.assertEqual(len(restarted.assignments[aid].events), 2)
+        self.store = restarted
         a, _ = self.store.append_event(aid, engine.BREAK_START, {}, ts_ms=(T0 + 50) * MS)  # earlier -> clamped
         self.assertAlmostEqual(a.breaks[0].start_ts, T0 + 100, places=2)
 

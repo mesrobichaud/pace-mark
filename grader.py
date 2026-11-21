@@ -36,7 +36,7 @@ def main() -> None:
     print(f"  Data: {store.dir.resolve()}")
     for aid, err in store.load_errors.items():
         print(f"  ! could not load {aid}: {err}")
-    print("Press Ctrl+C to stop. (Events are saved as they happen; stopping is always safe.)")
+    print("Press Ctrl+C to stop. (Events are saved as they happen; stopping is always safe.)", flush=True)
     if not args.no_browser:
         threading.Timer(0.4, webbrowser.open, args=(url,)).start()
     try:

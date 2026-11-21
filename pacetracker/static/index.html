@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Grading Pace Tracker</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="offline-banner" class="banner banner-offline" role="alert" hidden></div>
+
+<!-- ================================================================ ASSIGNMENT LIST / SETUP -->
+<main id="screen-list" class="screen" hidden>
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1>Grading Pace Tracker</h1>
+      <div class="muted small" id="list-subtitle"></div>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn" id="btn-back-tracker" hidden>Back to tracker</button>
+    </div>
+  </header>
+
+  <div id="load-errors" class="notice notice-error" hidden></div>
+
+  <section class="card">
+    <h2>New assignment</h2>
+    <form id="form-create" class="form-grid" novalidate autocomplete="off">
+      <label class="field field-wide">
+        <span>Name <em class="req">required</em></span>
+        <input type="text" name="name" id="create-name" maxlength="120" placeholder="e.g. Lab 3 report">
+      </label>
+      <label class="field">
+        <span>Course</span>
+        <input type="text" name="course" maxlength="80" placeholder="e.g. BME 550">
+      </label>
+      <label class="field">
+        <span>Reports (N)</span>
+        <input type="number" name="n_total" min="1" step="1" inputmode="numeric" placeholder="40">
+      </label>
+      <label class="field">
+        <span>Target per report (mm:ss)</span>
+        <input type="text" name="target" value="15:00" inputmode="numeric" placeholder="15:00">
+      </label>
+      <div class="field field-submit">
+        <button type="submit" class="btn btn-primary">Create and open</button>
+      </div>
+      <p class="form-error field-full" id="create-error" role="alert" hidden></p>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>In progress</h2>
+    <div id="list-open" class="assign-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>Completed</h2>
+    <div id="list-done" class="assign-list"></div>
+  </section>
+
+  <section class="card">
+    <h2>Data</h2>
+    <div class="row-wrap">
+      <label class="btn file-btn">
+        Import events.csv
+        <input type="file" id="import-file" accept=".csv,text/csv">
+      </label>
+      <button type="button" class="btn" data-action="reveal-root">Open data folder</button>
+      <a class="btn" href="/api/file?table=assignments&amp;download=1">Download assignments.csv</a>
+    </div>
+    <p class="muted small" id="data-dir"></p>
+  </section>
+</main>
+
+<!-- ================================================================ TRACKER -->
+<main id="screen-tracker" class="screen" hidden>
+  <header class="topbar">
+    <div class="topbar-title">
+      <h1 id="t-name"></h1>
+      <div class="muted" id="t-meta"></div>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn" id="btn-settings">Settings</button>
+      <button type="button" class="btn" id="btn-assignments">Assignments</button>
+    </div>
+  </header>
+
+  <div id="summary-error" class="notice notice-error" hidden></div>
+
+  <!-- current report -->
+  <section class="card current" id="current" data-state="neutral">
+    <div id="done-banner" class="notice notice-info" hidden>
+      All reports are graded. Complete the assignment, or raise N in Settings to keep going.
+      <button type="button" class="btn btn-small" data-action="complete">Complete assignment</button>
+    </div>
+
+    <div class="current-head">
+      <span class="current-title" id="cur-title">CURRENT REPORT</span>
+      <span class="state-badge" id="cur-badge"></span>
+    </div>
+    <div class="timer" id="cur-timer" aria-live="off">00:00</div>
+    <div class="progress" aria-hidden="true"><div class="progress-fill" id="cur-progress"></div><div class="progress-warn" id="cur-warn-mark"></div></div>
+    <div class="current-sub" id="cur-sub"></div>
+
+    <div class="break-panel" id="break-panel" hidden>
+      <div class="break-timer-row">
+        <span class="break-label">Break</span>
+        <span class="break-timer" id="break-timer">00:00</span>
+      </div>
+      <div class="chip-row" id="break-reasons" role="group" aria-label="Break reason">
+        <button type="button" class="chip" data-reason="personal">Personal</button>
+        <button type="button" class="chip" data-reason="interruption">Interruption</button>
+        <button type="button" class="chip" data-reason="meal">Meal</button>
+        <button type="button" class="chip" data-reason="other">Other</button>
+      </div>
+      <input type="text" id="break-note" class="input" maxlength="200" placeholder="Note (optional)">
+    </div>
+
+    <div class="label-row" id="label-row">
+      <input type="text" id="label-input" class="input input-label" maxlength="120"
+             placeholder="Label for this report (student ID or name), Enter finishes" aria-label="Report label">
+    </div>
+
+    <div class="actions" id="actions-running">
+      <button type="button" class="btn btn-huge btn-primary" id="btn-finish">FINISH REPORT</button>
+      <button type="button" class="btn btn-huge" id="btn-pause">PAUSE</button>
+    </div>
+    <div class="actions" id="actions-idle" hidden>
+      <button type="button" class="btn btn-huge btn-primary" id="btn-start">START SESSION</button>
+    </div>
+    <div id="completed-panel" class="completed-panel" hidden></div>
+  </section>
+
+  <!-- headline numbers -->
+  <section class="stats">
+    <div class="stat-group counts">
+      <div class="stat"><div class="stat-k">Graded</div><div class="stat-v" id="s-graded">0</div></div>
+      <div class="stat"><div class="stat-k">Remaining</div><div class="stat-v" id="s-remaining">0</div></div>
+      <div class="stat"><div class="stat-k">Balance</div><div class="stat-v" id="s-balance">00:00</div><div class="stat-n" id="s-balance-n"></div></div>
+    </div>
+    <div class="stat-group timeleft">
+      <div class="stat stat-headline"><div class="stat-k">Budget left</div><div class="stat-v" id="s-budget">0:00:00</div><div class="stat-n" id="s-budget-n">N·T minus active time</div></div>
+      <div class="stat"><div class="stat-k">Projected left</div><div class="stat-v" id="s-proj">0:00:00</div><div class="stat-n" id="s-proj-n"></div></div>
+      <div class="stat"><div class="stat-k">ETA</div><div class="stat-v" id="s-eta">--:--</div><div class="stat-n">active marking only</div></div>
+    </div>
+  </section>
+
+  <section class="card rows">
+    <div class="row-line">
+      <div class="row-k">Deviation</div>
+      <div class="row-cells">
+        <div class="cell"><span class="cell-k">Session</span><span class="cell-v" id="d-session"></span><span class="cell-n" id="d-session-n"></span></div>
+        <div class="cell"><span class="cell-k">Assignment</span><span class="cell-v" id="d-assign"></span><span class="cell-n" id="d-assign-n"></span></div>
+        <div class="cell"><span class="cell-k">Historical</span><span class="cell-v" id="d-hist"></span><span class="cell-n" id="d-hist-n"></span></div>
+      </div>
+    </div>
+    <div class="row-line">
+      <div class="row-k">Elapsed</div>
+      <div class="row-cells">
+        <div class="cell"><span class="cell-k">Wall</span><span class="cell-v" id="e-wall"></span><span class="cell-n">all sessions</span></div>
+        <div class="cell"><span class="cell-k">Active</span><span class="cell-v" id="e-active"></span><span class="cell-n">excluding breaks</span></div>
+        <div class="cell"><span class="cell-k">Breaks</span><span class="cell-v" id="e-breaks"></span><span class="cell-n" id="e-breaks-n"></span></div>
+        <div class="cell"><span class="cell-k">This session</span><span class="cell-v" id="e-session"></span><span class="cell-n" id="e-session-n"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="lists">
+    <div class="card">
+      <div class="card-head">
+        <h2>Recent reports</h2>
+        <div class="row-wrap">
+          <button type="button" class="btn btn-small" id="btn-undo" title="Ctrl+Z / Cmd+Z">Undo last finish</button>
+          <button type="button" class="btn btn-small" id="btn-exclude" title="X">Exclude last</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>#</th><th>Label</th><th class="num">Active</th><th class="num">Deviation</th><th class="act"></th></tr></thead>
+          <tbody id="reports-body"></tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Break log</h2></div>
+      <div class="table-wrap">
+        <table class="table">
+          <thead><tr><th>#</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th></tr></thead>
+          <tbody id="breaks-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <button type="button" class="btn" id="btn-end">End session</button>
+    <div class="popover-wrap">
+      <button type="button" class="btn" id="btn-export" aria-haspopup="true" aria-expanded="false">Export CSV</button>
+      <div class="popover" id="export-menu" hidden></div>
+    </div>
+    <button type="button" class="btn btn-danger-outline" id="btn-complete" data-action="complete">Complete assignment</button>
+  </footer>
+
+  <div class="legend" aria-label="Keyboard shortcuts">
+    <span><kbd>Space</kbd>/<kbd>Enter</kbd> finish (start session when idle)</span>
+    <span><kbd>B</kbd> pause / resume</span>
+    <span><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Z</kbd> undo</span>
+    <span><kbd>X</kbd> exclude last</span>
+    <span><kbd>L</kbd> label field</span>
+    <span><kbd>Esc</kbd> leave field</span>
+  </div>
+</main>
+
+<div id="loading" class="loading">Loading…</div>
+
+<!-- ================================================================ MODALS -->
+<dialog id="dlg-complete" class="modal">
+  <h2>Complete assignment</h2>
+  <div id="complete-body"></div>
+  <div class="modal-actions" id="complete-actions"></div>
+</dialog>
+
+<dialog id="dlg-gap" class="modal">
+  <h2>Unrecorded gap</h2>
+  <p id="gap-text"></p>
+  <div class="modal-options" id="gap-options"></div>
+</dialog>
+
+<dialog id="dlg-settings" class="modal modal-wide">
+  <h2>Settings</h2>
+  <form id="form-settings" novalidate autocomplete="off">
+    <fieldset id="settings-assignment">
+      <legend>This assignment</legend>
+      <div class="form-grid">
+        <label class="field field-wide"><span>Name</span><input type="text" name="name" maxlength="120"></label>
+        <label class="field"><span>Course</span><input type="text" name="course" maxlength="80"></label>
+        <label class="field"><span>Reports (N)</span><input type="number" name="n_total" min="1" step="1" inputmode="numeric"></label>
+        <label class="field"><span>Target (mm:ss)</span><input type="text" name="target" inputmode="numeric"></label>
+      </div>
+      <p class="muted small">Changes to N and T are logged; finished reports keep the target that was in effect.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Display</legend>
+      <div class="form-grid">
+        <label class="field"><span>Warning at (fraction of T)</span><input type="number" name="warn_ratio" min="0.05" max="5" step="0.05"></label>
+        <label class="field"><span>Over at (fraction of T)</span><input type="number" name="over_ratio" min="0.05" max="5" step="0.05"></label>
+        <label class="field"><span>Gap prompt after (s)</span><input type="number" name="gap_prompt_s" min="5" step="5"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="audio_cue"> Short beep when the report reaches the target</label>
+      <label class="check"><input type="checkbox" name="wake_lock"> Keep the screen awake during a session</label>
+    </fieldset>
+    <p class="form-error" id="settings-error" role="alert" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" class="btn btn-primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

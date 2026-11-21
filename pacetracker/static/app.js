@@ -1,0 +1,1439 @@
+/* Grading Pace Tracker: browser UI.
+ *
+ * The server is the only source of derived values. Every POST returns the full state; between
+ * events, live values are extrapolated from the snapshot's *_ms anchors with the wall clock
+ * (never by counting ticks, NFR-1). Events are queued in localStorage first and POSTed in
+ * order (FR-17 / NFR-3); queued events are applied optimistically so Finish/Pause respond
+ * immediately (NFR-5) even while the server is unreachable.
+ */
+'use strict';
+
+(() => {
+  // ------------------------------------------------------------------ constants & helpers
+  const LS_QUEUE = 'gpt.queue';
+  const LS_ALIVE = 'gpt.alive';
+  const LS_STATE = 'gpt.state';
+  const LS_LABEL = 'gpt.labelDraft';
+  const LS_BREAK = 'gpt.breakDraft';
+  const MINUS = '−';
+  const SLEEP_JUMP_MS = 5 * 60 * 1000;
+  const HEARTBEAT_MS = 5000;
+  const RETRY_MS = 3000;
+  const POLL_MS = 20000;
+  const FINISH_GUARD_MS = 350;
+
+  const $ = (id) => document.getElementById(id);
+
+  function lsGet(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v == null ? fallback : JSON.parse(v);
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function lsSet(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => (
+      { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  const p2 = (n) => String(n).padStart(2, '0');
+
+  /** Seconds -> mm:ss or h:mm:ss (magnitude only). `floor` for running clocks. */
+  function hms(sec, floor) {
+    let s = Math.abs(Number(sec) || 0);
+    s = floor ? Math.floor(s + 1e-6) : Math.round(s);
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const x = s % 60;
+    return h ? `${h}:${p2(m)}:${p2(x)}` : `${p2(m)}:${p2(x)}`;
+  }
+  function hmsSigned(sec, floor) {
+    const body = hms(sec, floor);
+    if (body === '00:00') return body;
+    return (sec < 0 ? MINUS : '+') + body;
+  }
+  function pctSigned(p) {
+    const v = Math.abs(p) < 0.05 ? 0 : p;
+    return (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(1) + ' %';
+  }
+  function clock(ms) {
+    return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function clockWithDay(ms) {
+    const d = new Date(ms);
+    const today = new Date(now());
+    const t = clock(ms);
+    if (d.toDateString() === today.toDateString()) return t;
+    return d.toLocaleDateString([], { weekday: 'short' }) + ' ' + t;
+  }
+  function dateOf(iso) {
+    const ms = Date.parse(iso);
+    return Number.isFinite(ms) ? new Date(ms).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+  }
+  /** Epoch ms -> ISO 8601 with local offset (Python 3.8+ fromisoformat-compatible; no "Z"). */
+  function isoLocal(ms) {
+    const d = new Date(Math.floor(ms));
+    const off = -d.getTimezoneOffset();
+    const ao = Math.abs(off);
+    return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:` +
+      `${p2(d.getMinutes())}:${p2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}` +
+      `${off >= 0 ? '+' : '-'}${p2(Math.floor(ao / 60))}:${p2(ao % 60)}`;
+  }
+  /** "15", "15:00", "1:05:00" -> seconds, or NaN. */
+  function parseDuration(text) {
+    const t = String(text || '').trim();
+    if (!/^\d{1,4}(:\d{1,2}){0,2}$/.test(t)) return NaN;
+    const parts = t.split(':').map(Number);
+    if (parts.length === 1) return parts[0] * 60;
+    if (parts.slice(1).some((v) => v >= 60)) return NaN;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  function iround(x) {
+    return x >= 0 ? Math.floor(x + 0.5) : -Math.floor(-x + 0.5);
+  }
+  function uuid() {
+    try {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    } catch (e) { /* fall through */ }
+    const b = new Uint8Array(16);
+    try {
+      crypto.getRandomValues(b);
+    } catch (e) {
+      for (let i = 0; i < 16; i++) b[i] = (Math.random() * 256) | 0;
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  const clone = (o) => (typeof structuredClone === 'function' ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
+  const fileUrl = (id, table, download) =>
+    `/api/file?assignment_id=${encodeURIComponent(id)}&table=${table}${download ? '&download=1' : ''}`;
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
+
+  // ------------------------------------------------------------------ clock (skew-corrected)
+  let offset = 0; // server clock minus local clock, ms
+  const now = () => Date.now() + offset;
+
+  // ------------------------------------------------------------------ app state
+  let server = null;     // last full state from the server
+  let view = null;       // server.active with queued events applied optimistically
+  let queue = lsGet(LS_QUEUE, []);
+  if (!Array.isArray(queue)) queue = [];
+  let screen = 'tracker';
+  let online = true;
+  let stateSeq = 0;
+  let flushing = false;
+  let retryTimer = null;
+  let gapPending = null;
+  let lastTick = Date.now();
+  let lastBeat = 0;
+  let lastFinishAt = 0;
+  let editingIdx = null;
+  let cue = { key: null, armed: false };
+
+  const settings = () => (server && server.settings) || {};
+  const setting = (k, dflt) => (settings()[k] == null ? dflt : settings()[k]);
+
+  function saveQueue() {
+    lsSet(LS_QUEUE, queue);
+  }
+
+  // ------------------------------------------------------------------ live values (§5)
+  function liveOf(a, t) {
+    const c = a.current;
+    const tcur = c.active_s_at_mark + (c.mark_ms != null ? Math.max(0, (t - c.mark_ms) / 1000) : 0);
+    const wall = a.closed.wall_s + (a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : 0);
+    const breakCur = a.open_break ? Math.max(0, (t - a.open_break.start_ms) / 1000) : 0;
+    const brk = a.closed.break_s + breakCur;
+    // Time after the last report when r = 0 belongs to no report; it is not counted (matches summary).
+    const active = a.closed.active_finished_s + (a.in_progress ? tcur : 0);
+    const over = Math.max(0, tcur - a.target_s);
+    const balance = a.balance_completed_s - (a.in_progress ? over : 0);
+    const budgetLeft = a.budget_total_s - active;
+    const remaining = Math.max(0, a.remaining);
+    const projLeft = Math.max(0, remaining * a.pace_s - (a.in_progress ? tcur : 0));
+    const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
+    const sessBreak = a.stats.session_break_s + breakCur;
+    return { tcur, wall, brk, breakCur, active, over, balance, budgetLeft, projLeft, eta: t + projLeft * 1000, sessWall, sessBreak };
+  }
+
+  // ------------------------------------------------------------------ optimistic updates
+  function recomputeBudget(a) {
+    a.remaining = a.n_total - a.graded;
+    a.budget_total_s = a.reports.reduce((s, r) => s + r.target_s, 0) + Math.max(0, a.remaining) * a.target_s;
+  }
+
+  function applyOptimistic(a, ev) {
+    if (!a || a.id !== ev.assignment_id || a.status === 'completed') return;
+    const t = ev.ts_ms;
+    const p = ev.payload || {};
+    const tcurAt = () => {
+      const c = a.current;
+      return c.active_s_at_mark + (c.mark_ms != null ? Math.max(0, (t - c.mark_ms) / 1000) : 0);
+    };
+    const closeBreak = () => {
+      const ob = a.open_break;
+      const d = Math.max(0, (t - ob.start_ms) / 1000);
+      a.closed.break_s += d;
+      a.stats.session_break_s += d;
+      const row = a.breaks[a.breaks.length - 1];
+      if (row) {
+        row.end_ts = isoLocal(t);
+        row.duration_s = iround(d);
+        if (p.reason) row.reason = p.reason;
+        if (p.note) row.note = p.note;
+      }
+      a.open_break = null;
+    };
+    const endSession = () => {
+      if (a.status === 'running') a.current.active_s_at_mark = tcurAt();
+      if (a.status === 'break') closeBreak();
+      const w = Math.max(0, (t - a.open_session.start_ms) / 1000);
+      a.closed.wall_s += w;
+      a.stats.session_wall_closed_s = w;
+      a.open_session = null;
+      a.current.mark_ms = null;
+      a.status = 'idle';
+    };
+
+    switch (ev.event_type) {
+      case 'SESSION_START':
+        if (a.status !== 'idle') return;
+        a.status = 'running';
+        a.open_session = { id: a.sessions.length + 1, start_ms: t };
+        a.sessions.push({ id: a.sessions.length + 1, start_ts: isoLocal(t), end_ts: '', wall_s: null });
+        a.stats.session_id = a.open_session.id;
+        a.stats.session_break_s = 0;
+        a.stats.session = { count: 0, mean_dev_s: null, mad_s: null, mean_dev_pct: null, on_target_rate: null };
+        a.current.started = true;
+        a.current.mark_ms = t;
+        break;
+      case 'SESSION_END':
+        if (!a.open_session) return;
+        endSession();
+        break;
+      case 'BREAK_START': {
+        if (a.status !== 'running') return;
+        a.current.active_s_at_mark = tcurAt();
+        a.current.mark_ms = null;
+        a.status = 'break';
+        const idx = a.breaks.length + 1;
+        a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
+        a.closed.break_count += 1;
+        a.breaks.push({ break_index: idx, session_id: a.open_session ? a.open_session.id : 0, start_ts: isoLocal(t),
+          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '' });
+        break;
+      }
+      case 'BREAK_END':
+        if (a.status !== 'break' || !a.open_break) return;
+        closeBreak();
+        a.current.mark_ms = t;
+        a.status = 'running';
+        break;
+      case 'REPORT_FINISHED': {
+        if (a.status !== 'running' || a.remaining <= 0) return;
+        const c = a.current;
+        const act = iround(tcurAt());
+        const label = String(p.label || c.label || '').trim();
+        a.reports.push({
+          assignment_id: a.id, session_id: a.open_session ? a.open_session.id : 0, report_index: c.index,
+          label: label || String(c.index), start_ts: '', finish_ts: isoLocal(t), active_s: act, break_s_within: 0,
+          target_s: a.target_s, deviation_s: act - a.target_s,
+          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100, excluded: false,
+        });
+        a.graded += 1;
+        a.closed.active_finished_s += act;
+        a.balance_completed_s += a.target_s - act;
+        a.current = { index: c.index + 1, label: '', started: true, active_s_at_mark: 0, mark_ms: t };
+        recomputeBudget(a);
+        break;
+      }
+      case 'REPORT_UNDONE': {
+        if (!a.reports.length) return;
+        const last = a.reports.pop();
+        const c = a.current;
+        const lastLabel = last.label === String(last.report_index) ? '' : last.label;
+        a.current = {
+          index: last.report_index, label: lastLabel || c.label, started: true,
+          active_s_at_mark: last.active_s + tcurAt(), mark_ms: c.mark_ms != null ? t : null,
+        };
+        a.graded -= 1;
+        a.closed.active_finished_s -= last.active_s;
+        a.balance_completed_s -= last.target_s - last.active_s;
+        if (last.excluded) a.excluded -= 1;
+        recomputeBudget(a);
+        break;
+      }
+      case 'REPORT_EXCLUDED': {
+        const r = a.reports.find((x) => x.report_index === p.report_index);
+        if (!r) return;
+        r.excluded = p.excluded == null ? !r.excluded : !!p.excluded;
+        a.excluded = a.reports.filter((x) => x.excluded).length;
+        break;
+      }
+      case 'REPORT_LABELED': {
+        const label = String(p.label || '').trim();
+        if (p.report_index === 'current' || p.report_index == null) {
+          a.current.label = label;
+        } else {
+          const r = a.reports.find((x) => x.report_index === p.report_index);
+          if (r) r.label = label || String(r.report_index);
+        }
+        break;
+      }
+      case 'PARAM_CHANGED':
+        for (const k of ['n_total', 'target_s', 'name', 'course']) if (k in p) a[k] = p[k];
+        recomputeBudget(a);
+        break;
+      case 'ASSIGNMENT_COMPLETED':
+        if (a.open_session) endSession();
+        if (p.set_n_to_graded && a.graded >= 1) a.n_total = a.graded;
+        recomputeBudget(a);
+        a.status = 'completed';
+        a.completed_ts = isoLocal(t);
+        break;
+      default:
+        return; // GAP_CLASSIFIED etc.: wait for the server
+    }
+    a.in_progress = a.remaining > 0 && a.current.started;
+    a.last_event = { event_id: null, event_type: ev.event_type, timestamp: isoLocal(t), ts_ms: t };
+  }
+
+  function recomputeView() {
+    view = server && server.active ? clone(server.active) : null;
+    for (const ev of queue) applyOptimistic(view, ev);
+    if (!view && screen === 'tracker') screen = 'list';
+    render();
+  }
+
+  // ------------------------------------------------------------------ server communication
+  function acceptState(body, t0, t1) {
+    if (!body || !body.settings) return;
+    if (typeof body.server_time_ms === 'number') offset = body.server_time_ms - (t0 + t1) / 2;
+    server = body;
+    stateSeq += 1;
+    lsSet(LS_STATE, { state: body, offset });
+    recomputeView();
+  }
+
+  /** POST JSON. Accepts the returned state unless `defer` (the caller then calls r.accept()). */
+  async function apiPost(path, body, defer) {
+    const t0 = Date.now();
+    const res = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+    });
+    const json = await res.json().catch(() => ({}));
+    const t1 = Date.now();
+    setOnline(true);
+    const accept = () => { if (res.ok) acceptState(json, t0, t1); };
+    if (!defer) accept();
+    return { ok: res.ok, status: res.status, body: json, accept };
+  }
+
+  /** POST for non-event calls; reports errors in a toast and returns the result or null. */
+  async function apiCall(path, body, okMsg) {
+    try {
+      const r = await apiPost(path, body);
+      if (!r.ok) {
+        toast(r.body.error || `Request failed (${r.status})`, 'error');
+        return null;
+      }
+      if (okMsg) toast(okMsg);
+      return r;
+    } catch (e) {
+      setOnline(false);
+      toast('Server not reachable', 'error');
+      scheduleRetry();
+      return null;
+    }
+  }
+
+  async function refreshState() {
+    const seq = stateSeq;
+    const t0 = Date.now();
+    try {
+      const res = await fetch('/api/state', { cache: 'no-store' });
+      const body = await res.json();
+      setOnline(true);
+      if (res.ok && seq === stateSeq && !flushing) acceptState(body, t0, Date.now());
+      return true;
+    } catch (e) {
+      setOnline(false);
+      scheduleRetry();
+      return false;
+    }
+  }
+
+  function scheduleRetry() {
+    if (retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (queue.length) flush();
+      else refreshState();
+    }, RETRY_MS);
+  }
+
+  async function flush() {
+    if (flushing) return;
+    flushing = true;
+    try {
+      while (queue.length) {
+        const ev = queue[0];
+        let r;
+        try {
+          r = await apiPost('/api/event', ev, true);
+        } catch (e) {
+          setOnline(false);
+          scheduleRetry();
+          return;
+        }
+        // Dequeue before accepting the state, so the acknowledged event is not replayed optimistically on top of it.
+        if (queue[0] === ev) queue.shift();
+        saveQueue();
+        r.accept();
+        if (!r.ok) {
+          toast(r.body.error || `Event rejected (${r.status})`, 'error');
+          if (r.status >= 500) {
+            flushing = false;
+            await refreshState();
+            flushing = true;
+          } else {
+            recomputeView();
+          }
+        }
+      }
+    } finally {
+      flushing = false;
+      renderBanner();
+    }
+  }
+
+  function sendEvent(type, payload) {
+    if (!view) return null;
+    const ev = { assignment_id: view.id, event_type: type, payload: payload || {}, ts_ms: now(), uid: uuid() };
+    queue.push(ev);
+    saveQueue();
+    applyOptimistic(view, ev);
+    render();
+    flush();
+    return ev;
+  }
+
+  function setOnline(flag) {
+    if (online === flag) return;
+    online = flag;
+    renderBanner();
+  }
+
+  function renderBanner() {
+    const b = $('offline-banner');
+    if (online) {
+      b.hidden = true;
+      return;
+    }
+    const n = queue.length;
+    b.innerHTML = n
+      ? `Server not reachable: ${n} event${n === 1 ? '' : 's'} queued locally. Start <code>python3 grader.py</code> again; retrying every few seconds.`
+      : 'Server not reachable. Start <code>python3 grader.py</code> again; retrying every few seconds.';
+    b.hidden = false;
+  }
+
+  // ------------------------------------------------------------------ toasts
+  function toast(msg, kind, ms) {
+    const el = document.createElement('div');
+    el.className = 'toast' + (kind === 'error' ? ' toast-error' : '');
+    el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
+    el.textContent = msg;
+    const box = $('toasts');
+    box.appendChild(el);
+    while (box.children.length > 4) box.firstChild.remove();
+    setTimeout(() => el.remove(), ms || (kind === 'error' ? 6000 : 2600));
+  }
+
+  // ------------------------------------------------------------------ actions
+  const canFinish = (a) => !!a && a.status === 'running' && a.remaining > 0;
+
+  function doStart() {
+    if (view && view.status === 'idle') sendEvent('SESSION_START');
+  }
+  function doFinish() {
+    const a = view;
+    if (!canFinish(a)) {
+      if (a && a.status === 'break') toast('Finish is disabled during a break. Resume first (B).');
+      return;
+    }
+    const t = Date.now();
+    if (t - lastFinishAt < FINISH_GUARD_MS) return; // guard against an accidental double press
+    lastFinishAt = t;
+    const input = $('label-input');
+    const label = input.value.trim();
+    const idx = a.current.index;
+    sendEvent('REPORT_FINISHED', label ? { label } : {});
+    input.value = '';
+    lsSet(LS_LABEL, null);
+    const r = view.reports[view.reports.length - 1];
+    toast(`Finished #${idx}` + (r && r.report_index === idx ? ` in ${hms(r.active_s)}` : ''), null, 1800);
+  }
+  function doPauseToggle() {
+    const a = view;
+    if (!a) return;
+    if (a.status === 'running') {
+      lsSet(LS_BREAK, null);
+      sendEvent('BREAK_START');
+    } else if (a.status === 'break') {
+      const d = breakDraft();
+      const payload = {};
+      if (d.reason) payload.reason = d.reason;
+      if (d.note) payload.note = d.note;
+      sendEvent('BREAK_END', payload);
+      lsSet(LS_BREAK, null);
+    }
+  }
+  function doUndo() {
+    const a = view;
+    if (!a || a.status === 'completed' || !a.reports.length) return;
+    const k = a.reports[a.reports.length - 1].report_index;
+    sendEvent('REPORT_UNDONE');
+    toast(`Undid report #${k}`);
+  }
+  function doToggleExclude(idx) {
+    const a = view;
+    if (!a || a.status === 'completed' || !a.reports.length) return;
+    const r = idx == null ? a.reports[a.reports.length - 1] : a.reports.find((x) => x.report_index === idx);
+    if (!r) return;
+    const exclude = !r.excluded;
+    sendEvent('REPORT_EXCLUDED', { report_index: r.report_index, excluded: exclude });
+    toast(`Report #${r.report_index} ${exclude ? 'excluded from statistics' : 'included again'}`);
+  }
+  function doEndSession() {
+    if (view && view.open_session) {
+      sendEvent('SESSION_END');
+      toast('Session ended. Timing resumes with Start session.');
+    }
+  }
+
+  // ------------------------------------------------------------------ break draft (reason chosen during break)
+  function breakKey() {
+    return view && view.open_break ? `${view.id}:${view.open_break.index}` : '';
+  }
+  function breakDraft() {
+    const d = lsGet(LS_BREAK, null);
+    if (d && d.key === breakKey()) return d;
+    const ob = view && view.open_break;
+    return { key: breakKey(), reason: (ob && ob.reason) || '', note: (ob && ob.note) || '' };
+  }
+  function setBreakDraft(patch) {
+    lsSet(LS_BREAK, Object.assign(breakDraft(), patch, { key: breakKey() }));
+  }
+
+  // ------------------------------------------------------------------ gap recovery (FR-18)
+  function writeHeartbeat() {
+    if (gapPending || !view || view.status === 'completed') return;
+    lsSet(LS_ALIVE, { assignment_id: view.id, ms: now() });
+    lastBeat = Date.now();
+  }
+
+  function checkGapOnLoad() {
+    const a = view;
+    if (!a || !a.open_session || !a.last_event) return;
+    const lim = Number(setting('gap_prompt_s', 60)) * 1000;
+    const t = now();
+    const hb = lsGet(LS_ALIVE, null);
+    if (hb && hb.assignment_id === a.id && t - hb.ms <= lim) return; // just a reload
+    if (t - a.last_event.ts_ms <= lim) return;
+    showGap({ startMs: a.last_event.ts_ms, startIso: a.last_event.timestamp, kind: 'closed' });
+  }
+
+  function showGap(info) {
+    const a = view;
+    if (!a || gapPending) return;
+    gapPending = info;
+    const dlg = $('dlg-gap');
+    const dur = hms((now() - info.startMs) / 1000, true);
+    const at = clockWithDay(info.startMs);
+    const k = a.current.index;
+    const onBreak = a.status === 'break';
+    const lead = info.kind === 'sleep'
+      ? `The computer appears to have slept, or the page was suspended, for <strong>${dur}</strong> (since ${at}).`
+      : `The tracker was closed for <strong>${dur}</strong> (since the last event at ${at}).`;
+    $('gap-text').innerHTML = `${lead} ${onBreak ? 'You were on a break.' : `Report #${k} was being timed.`} How should this gap be counted?`;
+    const opts = onBreak
+      ? [
+        ['active', `I was grading again`, `End the break at ${at}; count the rest as active time on report #${k}`],
+        ['break', `Still on break`, 'Keep counting it as break time'],
+        ['session_end', `I stopped`, `End the session at ${at}; the gap is not counted`],
+      ]
+      : [
+        ['active', `I was grading`, `Count it as active time on report #${k}`],
+        ['break', `I was away`, 'Record it as a break; report time stays frozen'],
+        ['session_end', `I stopped`, `End the session at ${at}; the gap is not counted`],
+      ];
+    $('gap-options').innerHTML = opts.map(([cls, title, sub], i) =>
+      `<button type="button" class="btn${i === 0 ? ' btn-primary' : ''}" data-gap="${cls}">${esc(title)}<small>${esc(sub)}</small></button>`).join('');
+    if (!dlg.open) dlg.showModal();
+  }
+
+  function resolveGap(cls) {
+    const info = gapPending;
+    if (!info) return;
+    gapPending = null;
+    $('dlg-gap').close();
+    if (view && view.open_session) {
+      sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso });
+    }
+    writeHeartbeat();
+  }
+
+  // ------------------------------------------------------------------ audio cue & wake lock
+  let audioCtx = null;
+  function ensureAudio() {
+    if (!setting('audio_cue', false)) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    } catch (e) { /* no audio */ }
+  }
+  function beep() {
+    if (!audioCtx) return;
+    try {
+      const t = audioCtx.currentTime;
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.type = 'sine';
+      o.frequency.value = 880;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.25, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+      o.connect(g).connect(audioCtx.destination);
+      o.start(t);
+      o.stop(t + 0.4);
+    } catch (e) { /* ignore */ }
+  }
+  function checkCue(a, tcur) {
+    const key = `${a.id}:${a.current.index}`;
+    if (cue.key !== key) cue = { key, armed: tcur < a.target_s };
+    if (cue.armed && tcur >= a.target_s && a.status === 'running' && a.in_progress) {
+      cue.armed = false;
+      if (setting('audio_cue', false)) beep();
+    }
+  }
+
+  let wakeLock = null;
+  let wakeBusy = false;
+  async function updateWakeLock() {
+    const want = !!setting('wake_lock', true) && !!view && !!view.open_session && document.visibilityState === 'visible';
+    try {
+      if (want && !wakeLock && !wakeBusy && navigator.wakeLock) {
+        wakeBusy = true;
+        wakeLock = await navigator.wakeLock.request('screen');
+        wakeLock.addEventListener('release', () => { wakeLock = null; });
+      } else if (!want && wakeLock) {
+        const wl = wakeLock;
+        wakeLock = null;
+        await wl.release();
+      }
+    } catch (e) {
+      /* fail silently (NFR-6 is optional) */
+    } finally {
+      wakeBusy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ rendering
+  function show(id, flag) {
+    $(id).hidden = !flag;
+  }
+
+  function render() {
+    renderBanner();
+    $('loading').hidden = !!server;
+    if (!server) {
+      show('screen-list', false);
+      show('screen-tracker', false);
+      return;
+    }
+    const onList = screen === 'list' || !view;
+    show('screen-list', onList);
+    show('screen-tracker', !onList);
+    if (onList) renderList();
+    else renderTracker();
+    updateWakeLock();
+    renderLive();
+  }
+
+  // ---- assignment list
+  function renderList() {
+    const s = server;
+    $('list-subtitle').textContent = `Version ${s.version}`;
+    $('data-dir').textContent = `Data folder: ${s.data_dir}`;
+    show('btn-back-tracker', !!view);
+    if (view) $('btn-back-tracker').textContent = view.status === 'completed' ? `Back to ${view.name}` : 'Back to tracker';
+
+    const errs = Object.entries(s.load_errors || {});
+    const le = $('load-errors');
+    le.hidden = !errs.length;
+    le.innerHTML = errs.length
+      ? `<strong>Some assignments could not be loaded:</strong><ul>${errs.map(([id, e]) => `<li><code>${esc(id)}</code>: ${esc(e)}</li>`).join('')}</ul>`
+      : '';
+
+    const rows = (s.assignments || []).slice().reverse();
+    const open = rows.filter((r) => r.status !== 'completed');
+    const done = rows.filter((r) => r.status === 'completed');
+    const activeId = s.settings.active_assignment_id;
+    const statusPill = { running: ['In session', 'pill-running'], break: ['On break', 'pill-break'], idle: ['Not timing', ''] };
+
+    $('list-open').innerHTML = open.length ? open.map((r) => {
+      const [txt, cls] = statusPill[r.status] || [r.status, ''];
+      const isActive = r.assignment_id === activeId;
+      return `<div class="assign-row">
+        <div class="a-main">
+          <div class="a-name">${esc(r.name)} <span class="pill ${cls}">${esc(txt)}</span></div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} / ${r.n_total} graded · target ${hms(r.target_s)} · active ${hms(r.active_s)} · created ${esc(dateOf(r.created_ts))}</div>
+        </div>
+        <div class="a-links">
+          <button type="button" class="btn ${isActive ? '' : 'btn-primary'}" data-activate="${esc(r.assignment_id)}">${isActive ? 'Open' : 'Resume'}</button>
+        </div>
+      </div>`;
+    }).join('') : '<p class="empty">No assignments in progress. Create one above.</p>';
+
+    const sumErr = s.summary_errors || {};
+    $('list-done').innerHTML = done.length ? done.map((r) => {
+      const id = r.assignment_id;
+      const dev = r.mean_deviation_s == null ? 'no deviation data'
+        : `mean deviation ${hmsSigned(r.mean_deviation_s)} (${pctSigned(r.mean_deviation_pct)})`;
+      return `<div class="assign-row">
+        <div class="a-main">
+          <div class="a-name">${esc(r.name)}</div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded${r.n_excluded ? ` (${r.n_excluded} excluded)` : ''} · active ${hms(r.active_s)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
+          ${sumErr[id] ? `<div class="a-meta neg">Summary failed: ${esc(sumErr[id])}</div>` : ''}
+        </div>
+        <div class="a-links">
+          <a class="btn btn-small" href="${fileUrl(id, 'summary_html')}" target="_blank" rel="noopener">Summary</a>
+          <a class="btn btn-small" href="${fileUrl(id, 'summary_md', true)}">MD</a>
+          <a class="btn btn-small" href="${fileUrl(id, 'events', true)}">Events</a>
+          <a class="btn btn-small" href="${fileUrl(id, 'reports', true)}">Reports</a>
+          <a class="btn btn-small" href="${fileUrl(id, 'breaks', true)}">Breaks</a>
+          <button type="button" class="btn btn-small" data-regen="${esc(id)}">Regenerate summary</button>
+        </div>
+      </div>`;
+    }).join('') : '<p class="empty">No completed assignments yet.</p>';
+  }
+
+  // ---- tracker (structure; changes only on state change)
+  function renderTracker() {
+    const a = view;
+    const st = a.status;
+    const completed = st === 'completed';
+    $('t-name').textContent = a.name;
+    $('t-meta').textContent = [a.course, `Target ${hms(a.target_s)}`, `N = ${a.n_total}`].filter(Boolean).join(' · ');
+
+    const se = (server.summary_errors || {})[a.id];
+    $('summary-error').hidden = !se;
+    $('summary-error').textContent = se ? `Summary could not be generated: ${se}` : '';
+
+    show('done-banner', !completed && a.remaining <= 0);
+    show('actions-running', st === 'running' || st === 'break');
+    show('actions-idle', st === 'idle');
+    show('label-row', st === 'running' || st === 'idle');
+    show('break-panel', st === 'break');
+    show('completed-panel', completed);
+    show('cur-timer', !completed);
+    show('cur-sub', !completed);
+    document.querySelector('.progress').hidden = completed;
+
+    $('btn-finish').disabled = !canFinish(a);
+    $('btn-finish').title = st === 'break' ? 'Disabled during a break' : a.remaining <= 0 ? 'All reports graded' : 'Space / Enter';
+    const pause = $('btn-pause');
+    pause.textContent = st === 'break' ? 'RESUME' : 'PAUSE';
+    pause.classList.toggle('is-resume', st === 'break');
+    pause.disabled = !(st === 'running' || st === 'break');
+    pause.title = 'B';
+    $('btn-start').disabled = st !== 'idle';
+    $('btn-undo').disabled = completed || !a.reports.length;
+    $('btn-exclude').disabled = completed || !a.reports.length;
+    const last = a.reports[a.reports.length - 1];
+    $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
+    $('btn-end').disabled = !a.open_session;
+    $('btn-complete').disabled = completed;
+
+    if (st === 'break') {
+      const d = breakDraft();
+      document.querySelectorAll('#break-reasons .chip').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
+      });
+      const note = $('break-note');
+      if (document.activeElement !== note) note.value = d.note || '';
+    }
+    if (st === 'idle') {
+      $('btn-start').textContent = 'START SESSION';
+    }
+
+    // label draft survives reloads
+    const ld = lsGet(LS_LABEL, null);
+    const li = $('label-input');
+    if (document.activeElement !== li && !li.value && ld && ld.id === a.id && ld.index === a.current.index) li.value = ld.text || '';
+
+    if (completed) renderCompleted(a);
+    renderReports(a);
+    renderBreaks(a);
+    renderExportMenu(a);
+  }
+
+  function renderCompleted(a) {
+    const id = a.id;
+    const dev = a.stats.assignment;
+    $('completed-panel').innerHTML = `
+      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded${a.excluded ? ` (${a.excluded} excluded)` : ''} ·
+        active <strong>${hms(a.closed.active_finished_s)}</strong> ·
+        final balance <strong class="${a.balance_completed_s >= 0 ? 'pos' : 'neg'}">${hmsSigned(a.balance_completed_s)}</strong>
+        ${dev.count ? ` · mean deviation <strong>${hmsSigned(dev.mean_dev_s)}</strong> (${pctSigned(dev.mean_dev_pct)})` : ''}</div>
+      <div class="row-wrap">
+        <a class="btn btn-primary" href="${fileUrl(id, 'summary_html')}" target="_blank" rel="noopener">Open summary</a>
+        <a class="btn" href="${fileUrl(id, 'summary_md', true)}">Download summary (MD)</a>
+        <a class="btn" href="${fileUrl(id, 'events', true)}">Events CSV</a>
+        <a class="btn" href="${fileUrl(id, 'reports', true)}">Reports CSV</a>
+        <a class="btn" href="${fileUrl(id, 'breaks', true)}">Breaks CSV</a>
+        <button type="button" class="btn" data-regen="${esc(id)}">Regenerate summary</button>
+        <button type="button" class="btn" data-action="to-list">Assignments</button>
+      </div>`;
+  }
+
+  const PENCIL = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2z"/><path d="M10 4l2 2"/></svg>';
+
+  function renderReports(a) {
+    const body = $('reports-body');
+    // keep an in-progress inline label edit across re-renders
+    const editInput = body.querySelector('input[data-edit]');
+    const editVal = editInput ? editInput.value : null;
+    const hadFocus = editInput && document.activeElement === editInput;
+    const ro = a.status === 'completed';
+    const rows = a.reports.slice(-5).reverse();
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="5" class="empty">No finished reports yet</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map((r) => {
+      const hasLabel = r.label && r.label !== String(r.report_index);
+      const devCls = r.deviation_s > 0 ? 'neg' : r.deviation_s < 0 ? 'pos' : '';
+      const labelCell = editingIdx === r.report_index
+        ? `<input type="text" data-edit="${r.report_index}" maxlength="120" value="${esc(hasLabel ? r.label : '')}" aria-label="Label for report ${r.report_index}">`
+        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}${r.excluded ? '<span class="tag">excluded</span>' : ''}`;
+      return `<tr class="${r.excluded ? 'excluded' : ''}">
+        <td>${r.report_index}</td>
+        <td class="lbl" title="${esc(hasLabel ? r.label : '')}">${labelCell}</td>
+        <td class="num">${hms(r.active_s)}</td>
+        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}</td>
+        <td class="act">${ro ? '' : `
+          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>
+          <button type="button" class="icon-btn" data-exclude="${r.report_index}" aria-pressed="${r.excluded}" title="Toggle exclude from statistics">${r.excluded ? 'Include' : 'Exclude'}</button>`}
+        </td>
+      </tr>`;
+    }).join('');
+    const inp = body.querySelector('input[data-edit]');
+    if (inp) {
+      if (editVal != null) inp.value = editVal;
+      if (hadFocus || editVal == null) {
+        inp.focus();
+        if (editVal == null) inp.select();
+      }
+    }
+  }
+
+  function renderBreaks(a) {
+    const rows = a.breaks.slice(-5).reverse();
+    const body = $('breaks-body');
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="5" class="empty">No breaks yet</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map((b) => {
+      const open = b.end_ts === '' || b.end_ts == null;
+      const reason = [cap(b.reason), b.note].filter(Boolean).join(': ');
+      const start = Date.parse(b.start_ts);
+      return `<tr>
+        <td>${b.break_index}</td>
+        <td>#${b.during_report_index}</td>
+        <td>${Number.isFinite(start) ? esc(clockWithDay(start)) : ''}</td>
+        <td class="num"${open ? ' id="open-break-dur"' : ''}>${open ? '' : hms(b.duration_s)}</td>
+        <td>${open ? '<span class="muted">ongoing</span>' : (esc(reason) || '<span class="muted">—</span>')}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  function renderExportMenu(a) {
+    const id = a.id;
+    const done = a.status === 'completed';
+    $('export-menu').innerHTML = `
+      <a href="${fileUrl(id, 'events', true)}">Events CSV</a>
+      <a href="${fileUrl(id, 'reports', true)}">Reports CSV</a>
+      <a href="${fileUrl(id, 'breaks', true)}">Breaks CSV</a>
+      <a href="/api/file?table=assignments&amp;download=1">Assignments CSV (all)</a>
+      ${done ? `<hr><a href="${fileUrl(id, 'summary_html')}" target="_blank" rel="noopener">Open summary</a>
+      <a href="${fileUrl(id, 'summary_md', true)}">Summary (MD)</a>` : ''}
+      <hr><button type="button" data-action="reveal-assignment">Open data folder</button>`;
+  }
+
+  // ---- live values (every tick)
+  function devCell(id, s, historical) {
+    const v = $(id);
+    const n = $(id + '-n');
+    v.classList.remove('pos', 'neg');
+    if (!s || !s.count) {
+      v.textContent = '—';
+      n.textContent = 'no reports yet';
+      v.title = '';
+      return;
+    }
+    v.textContent = historical
+      ? `${pctSigned(s.mean_dev_pct)} (${hmsSigned(s.mean_dev_s)})`
+      : `${hmsSigned(s.mean_dev_s)} (${pctSigned(s.mean_dev_pct)})`;
+    if (Math.round(s.mean_dev_s) > 0) v.classList.add('neg');
+    else if (Math.round(s.mean_dev_s) < 0) v.classList.add('pos');
+    const extra = `MAD ${hms(s.mad_s)} · ${Math.round(s.on_target_rate * 100)} % on target · n = ${s.count}`;
+    n.textContent = extra;
+    v.title = `Mean signed deviation ${hmsSigned(s.mean_dev_s)}; mean relative ${pctSigned(s.mean_dev_pct)}; ` +
+      `mean absolute deviation ${hms(s.mad_s)}; on-target rate ${Math.round(s.on_target_rate * 100)} % over ${s.count} report${s.count === 1 ? '' : 's'}`;
+  }
+
+  function setVal(id, text, cls) {
+    const el = $(id);
+    if (el.textContent !== text) el.textContent = text;
+    el.classList.remove('pos', 'neg');
+    if (cls) el.classList.add(cls);
+  }
+
+  function renderLive() {
+    if (!server || !view || screen === 'list') {
+      document.title = 'Grading Pace Tracker';
+      return;
+    }
+    const a = view;
+    const t = now();
+    const L = liveOf(a, t);
+    const T = a.target_s;
+    const st = a.status;
+    const warnAt = Number(setting('warn_ratio', 0.8)) * T;
+    const overAt = Number(setting('over_ratio', 1)) * T;
+    const allDone = a.remaining <= 0;
+
+    // --- current block
+    let state;
+    if (st === 'completed') state = 'completed';
+    else if (st === 'break') state = 'break';
+    else if (allDone) state = 'done';
+    else if (st === 'idle') state = 'idle';
+    else if (L.tcur >= overAt) state = 'over';
+    else if (L.tcur >= warnAt) state = 'warning';
+    else state = 'neutral';
+    const cur = $('current');
+    if (cur.dataset.state !== state) cur.dataset.state = state;
+
+    const label = a.current.label ? ` · ${a.current.label}` : '';
+    const title = state === 'completed' ? 'ASSIGNMENT COMPLETED'
+      : allDone ? 'ALL REPORTS GRADED'
+        : `CURRENT REPORT #${a.current.index}${label}`;
+    setVal('cur-title', title);
+    const badge = {
+      completed: `Completed ${dateOf(a.completed_ts)}`, break: 'On break', done: 'Nothing to grade', idle: 'Not timing',
+      over: 'Over target', warning: 'Approaching target', neutral: 'On pace',
+    }[state];
+    setVal('cur-badge', badge);
+    setVal('cur-timer', hms(L.tcur, true));
+    const frac = T > 0 ? Math.min(1, L.tcur / T) : 0;
+    $('cur-progress').style.width = (allDone ? 0 : frac * 100).toFixed(2) + '%';
+    const wm = $('cur-warn-mark');
+    wm.style.left = Math.min(100, (warnAt / T) * 100).toFixed(2) + '%';
+    wm.hidden = warnAt >= T;
+
+    let sub = '';
+    if (state === 'completed') sub = '';
+    else if (state === 'break') sub = `Report #${a.current.index} paused at ${hms(L.tcur, true)} · Finish is disabled until you resume`;
+    else if (state === 'done') sub = 'No report in progress';
+    else if (state === 'idle') {
+      sub = a.current.active_s_at_mark > 0
+        ? `Session ended. Report #${a.current.index} continues from ${hms(L.tcur, true)} on Start session.`
+        : `Start a session to begin timing report #${a.current.index}.`;
+    } else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
+    else sub = `${hms(T - L.tcur, true)} left of ${hms(T)} target`;
+    setVal('cur-sub', sub);
+    if (st === 'break') setVal('break-timer', hms(L.breakCur, true));
+
+    // --- headline numbers
+    setVal('s-graded', `${a.graded} / ${a.n_total}`);
+    setVal('s-remaining', String(Math.max(0, a.remaining)));
+    const bal = Math.round(L.balance);
+    setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
+    setVal('s-balance-n', bal > 0 ? 'ahead of target' : bal < 0 ? 'behind target' : 'on target');
+
+    const bl = Math.round(L.budgetLeft);
+    setVal('s-budget', bl < 0 ? MINUS + hms(L.budgetLeft) : hms(L.budgetLeft), bl < 0 ? 'neg' : '');
+    setVal('s-budget-n', bl < 0 ? 'over budget' : `of ${hms(a.budget_total_s)} budget (N·T)`);
+
+    setVal('s-proj', allDone ? '—' : hms(L.projLeft));
+    let basis;
+    if (allDone) basis = 'all reports graded';
+    else if (a.pace_basis === 'assignment') basis = `at ${hms(a.pace_s)} per report`;
+    else if (a.pace_basis === 'historical') basis = `history-based pace ${hms(a.pace_s)} (fewer than 3 reports)`;
+    else basis = 'based on target (fewer than 3 reports)';
+    setVal('s-proj-n', basis);
+    $('s-proj-n').title = basis;
+    setVal('s-eta', allDone || st === 'completed' ? '—' : clockWithDay(L.eta));
+
+    // --- deviation & elapsed (server-derived statistics)
+    devCell('d-session', a.stats.session, false);
+    devCell('d-assign', a.stats.assignment, false);
+    devCell('d-hist', a.stats.historical, true);
+
+    setVal('e-wall', hms(L.wall, true));
+    setVal('e-active', hms(L.active, true));
+    setVal('e-breaks', hms(L.brk, true));
+    const bc = a.closed.break_count;
+    setVal('e-breaks-n', `${bc} break${bc === 1 ? '' : 's'}`);
+    if (a.sessions.length) {
+      const sid = a.stats.session_id;
+      const nrep = a.reports.filter((r) => r.session_id === sid).length;
+      setVal('e-session', hms(L.sessWall, true));
+      setVal('e-session-n', `#${sid}${a.open_session ? '' : ' (ended)'} · ${nrep} report${nrep === 1 ? '' : 's'} · breaks ${hms(L.sessBreak, true)}`);
+    } else {
+      setVal('e-session', '—');
+      setVal('e-session-n', 'no session yet');
+    }
+
+    const ob = $('open-break-dur');
+    if (ob) ob.textContent = hms(L.breakCur, true);
+
+    // --- tab title
+    document.title = st === 'completed' ? `${a.name}: completed`
+      : st === 'break' ? `Break ${hms(L.breakCur, true)} · ${a.name}`
+        : st === 'running' && !allDone ? `${hms(L.tcur, true)} · #${a.current.index} · ${a.name}`
+          : a.name;
+
+    if (st === 'running') checkCue(a, L.tcur);
+  }
+
+  // ------------------------------------------------------------------ tick (cosmetic refresh, sleep detection, heartbeat)
+  function tick() {
+    const wall = Date.now();
+    const jump = wall - lastTick;
+    lastTick = wall;
+    if (jump > SLEEP_JUMP_MS && view && view.open_session && !gapPending) {
+      const prev = now() - jump;
+      const le = view.last_event;
+      const usePrev = !le || prev > le.ts_ms;
+      showGap({
+        startMs: usePrev ? prev : le.ts_ms,
+        startIso: usePrev ? isoLocal(prev) : le.timestamp,
+        kind: 'sleep',
+      });
+    }
+    if (wall - lastBeat >= HEARTBEAT_MS) writeHeartbeat();
+    renderLive();
+  }
+
+  // ------------------------------------------------------------------ modals
+  function openComplete() {
+    const a = view;
+    if (!a || a.status === 'completed') return;
+    const body = $('complete-body');
+    const acts = $('complete-actions');
+    const sess = a.open_session ? '<p class="muted">The current session will be ended.</p>' : '';
+    if (a.remaining > 0) {
+      body.innerHTML = `<p><strong>${a.remaining} of ${a.n_total}</strong> reports have not been graded.</p>
+        <p>Set N to the number graded (${a.graded}) so the summary reflects the work actually done, or keep N = ${a.n_total}.
+        The assignment becomes read-only.</p>${sess}`;
+      acts.innerHTML = `<button type="button" class="btn" data-close>Cancel</button>
+        <button type="button" class="btn" data-complete="keep">Complete with N unchanged</button>
+        <button type="button" class="btn btn-primary" data-complete="set"${a.graded >= 1 ? '' : ' disabled title="No reports graded"'}>Set N = ${a.graded} and complete</button>`;
+    } else {
+      body.innerHTML = `<p>All ${a.n_total} reports are graded. Completing writes the final CSVs and the summary; the assignment becomes read-only.</p>${sess}`;
+      acts.innerHTML = `<button type="button" class="btn" data-close>Cancel</button>
+        <button type="button" class="btn btn-primary" data-complete="keep">Complete assignment</button>`;
+    }
+    $('dlg-complete').showModal();
+    const primary = acts.querySelector('.btn-primary:not([disabled])');
+    if (primary) primary.focus();
+  }
+
+  function openSettings() {
+    if (!view) return;
+    const a = view;
+    const f = $('form-settings');
+    const s = settings();
+    $('settings-assignment').hidden = a.status === 'completed';
+    f.name.value = a.name;
+    f.course.value = a.course || '';
+    f.n_total.value = a.n_total;
+    f.n_total.min = Math.max(1, a.graded);
+    f.target.value = hms(a.target_s);
+    f.warn_ratio.value = s.warn_ratio;
+    f.over_ratio.value = s.over_ratio;
+    f.gap_prompt_s.value = s.gap_prompt_s;
+    f.audio_cue.checked = !!s.audio_cue;
+    f.wake_lock.checked = !!s.wake_lock;
+    f.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
+    $('settings-error').hidden = true;
+    $('dlg-settings').showModal();
+  }
+
+  async function saveSettings(ev) {
+    ev.preventDefault();
+    const a = view;
+    const f = $('form-settings');
+    const errs = [];
+    const bad = (el, msg) => { el.setAttribute('aria-invalid', 'true'); errs.push(msg); };
+    f.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
+
+    const param = {};
+    if (a.status !== 'completed') {
+      const name = f.name.value.trim();
+      const course = f.course.value.trim();
+      const n = Number(f.n_total.value);
+      const tgt = parseDuration(f.target.value);
+      if (!name) bad(f.name, 'Name is required.');
+      if (!Number.isInteger(n) || n < 1) bad(f.n_total, 'N must be a whole number of at least 1.');
+      else if (n < a.graded) bad(f.n_total, `N cannot be less than the number graded (${a.graded}).`);
+      if (!(tgt > 0)) bad(f.target, 'Target must be mm:ss and greater than zero.');
+      if (name && name !== a.name) param.name = name;
+      if (course !== (a.course || '')) param.course = course;
+      if (Number.isInteger(n) && n !== a.n_total) param.n_total = n;
+      if (tgt > 0 && tgt !== a.target_s) param.target_s = tgt;
+    }
+    const warn = Number(f.warn_ratio.value);
+    const over = Number(f.over_ratio.value);
+    const gap = Number(f.gap_prompt_s.value);
+    if (!(warn > 0 && warn <= 5)) bad(f.warn_ratio, 'Warning ratio must be between 0 and 5.');
+    if (!(over > 0 && over <= 5)) bad(f.over_ratio, 'Over ratio must be between 0 and 5.');
+    if (warn > 0 && over > 0 && warn > over) bad(f.warn_ratio, 'Warning ratio cannot exceed the over ratio.');
+    if (!(Number.isInteger(gap) && gap >= 5)) bad(f.gap_prompt_s, 'Gap prompt must be a whole number of seconds (at least 5).');
+    const errEl = $('settings-error');
+    if (errs.length) {
+      errEl.textContent = errs.join(' ');
+      errEl.hidden = false;
+      return;
+    }
+    const s = settings();
+    const ui = {};
+    if (warn !== s.warn_ratio) ui.warn_ratio = warn;
+    if (over !== s.over_ratio) ui.over_ratio = over;
+    if (gap !== s.gap_prompt_s) ui.gap_prompt_s = gap;
+    if (f.audio_cue.checked !== !!s.audio_cue) ui.audio_cue = f.audio_cue.checked;
+    if (f.wake_lock.checked !== !!s.wake_lock) ui.wake_lock = f.wake_lock.checked;
+    if (Object.keys(ui).length) {
+      try {
+        const r = await apiPost('/api/settings', ui);
+        if (!r.ok) {
+          errEl.textContent = r.body.error || `Could not save settings (${r.status}).`;
+          errEl.hidden = false;
+          return;
+        }
+      } catch (e) {
+        setOnline(false);
+        errEl.textContent = 'Server not reachable; display settings were not saved.';
+        errEl.hidden = false;
+        return;
+      }
+      if (ui.audio_cue) ensureAudio();
+    }
+    if (Object.keys(param).length) sendEvent('PARAM_CHANGED', param);
+    $('dlg-settings').close();
+    if (Object.keys(ui).length || Object.keys(param).length) toast('Settings saved');
+  }
+
+  // ------------------------------------------------------------------ list-screen actions
+  async function createAssignment(ev) {
+    ev.preventDefault();
+    const f = $('form-create');
+    const errEl = $('create-error');
+    const errs = [];
+    f.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
+    const bad = (el, msg) => { el.setAttribute('aria-invalid', 'true'); errs.push(msg); };
+    const name = f.name.value.trim();
+    const course = f.course.value.trim();
+    const nText = f.n_total.value.trim();
+    const n = Number(nText);
+    const tgt = parseDuration(f.target.value);
+    if (!name) bad(f.name, 'Name is required.');
+    if (!nText || !Number.isInteger(n) || n < 1) bad(f.n_total, 'Number of reports must be a whole number of at least 1.');
+    if (!(tgt > 0)) bad(f.target, 'Target must be mm:ss (for example 15:00) and greater than zero.');
+    if (errs.length) {
+      errEl.textContent = errs.join(' ');
+      errEl.hidden = false;
+      return;
+    }
+    errEl.hidden = true;
+    try {
+      const r = await apiPost('/api/assignments', { name, course, n_total: n, target_s: tgt, ts_ms: Math.round(now()) });
+      if (!r.ok) {
+        errEl.textContent = r.body.error || `Could not create the assignment (${r.status}).`;
+        errEl.hidden = false;
+        return;
+      }
+    } catch (e) {
+      setOnline(false);
+      errEl.textContent = 'Server not reachable. Start python3 grader.py and try again.';
+      errEl.hidden = false;
+      return;
+    }
+    f.reset();
+    f.target.value = '15:00';
+    screen = 'tracker';
+    render();
+    toast(`Created “${name}”. Press Start session when you begin.`);
+  }
+
+  async function activate(id) {
+    const r = await apiCall('/api/activate', { assignment_id: id });
+    if (r) {
+      screen = 'tracker';
+      render();
+    }
+  }
+
+  async function importCsv(file) {
+    let text;
+    try {
+      text = await file.text();
+    } catch (e) {
+      toast('Could not read the file', 'error');
+      return;
+    }
+    const r = await apiCall('/api/import', { csv: text });
+    if (r) toast(`Imported ${r.body.imported || 'assignment'}`);
+  }
+
+  // ------------------------------------------------------------------ input handling
+  function isTextField(el) {
+    if (!el || !el.tagName) return false;
+    if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
+    if (el.tagName !== 'INPUT') return false;
+    return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range', 'color'].includes(el.type);
+  }
+  const dialogOpen = () => !!document.querySelector('dialog[open]');
+
+  function onKeyDown(e) {
+    ensureAudio();
+    if (dialogOpen()) return; // dialogs use native keys (Esc closes; the gap dialog cannot be dismissed)
+    if (screen !== 'tracker' || !view || $('screen-tracker').hidden) return;
+    const tgt = e.target;
+
+    if (isTextField(tgt)) {
+      if (e.key === 'Escape') {
+        if (tgt.dataset && tgt.dataset.edit) return; // inline label edit handles its own Esc
+        e.preventDefault();
+        tgt.blur();
+      } else if (e.key === 'Enter' && !e.isComposing && tgt.id === 'label-input') {
+        e.preventDefault();
+        if (!e.repeat) doFinish();
+      } else if (e.key === 'Enter' && tgt.id === 'break-note') {
+        e.preventDefault();
+        tgt.blur();
+      }
+      return;
+    }
+    if (e.altKey) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
+      e.preventDefault();
+      if (!e.repeat) doUndo();
+      return;
+    }
+    if (mod) return;
+    if (e.key === 'Escape') {
+      $('export-menu').hidden = true;
+      return;
+    }
+    if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault(); // also stops a focused button from being "clicked" (no double trigger)
+      if (e.repeat) return;
+      if (view.status === 'idle') doStart();
+      else doFinish();
+      return;
+    }
+    switch (e.key.toLowerCase()) {
+      case 'b':
+        e.preventDefault();
+        if (!e.repeat) doPauseToggle();
+        break;
+      case 'x':
+        e.preventDefault();
+        if (!e.repeat) doToggleExclude(null);
+        break;
+      case 'l':
+        if (view.status === 'running' || view.status === 'idle') {
+          e.preventDefault();
+          $('label-input').focus();
+        }
+        break;
+      default:
+    }
+  }
+
+  function onKeyUp(e) {
+    // Buttons fire click on Space keyup; we already handled Space on keydown.
+    if (e.key === ' ' && !dialogOpen() && !isTextField(e.target) && screen === 'tracker') e.preventDefault();
+  }
+
+  function commitLabelEdit(inp, save) {
+    const idx = Number(inp.dataset.edit);
+    editingIdx = null;
+    if (save && view) {
+      const r = view.reports.find((x) => x.report_index === idx);
+      const cur = r && r.label !== String(r.report_index) ? r.label : '';
+      const val = inp.value.trim();
+      if (r && val !== cur) {
+        sendEvent('REPORT_LABELED', { report_index: idx, label: val });
+        return;
+      }
+    }
+    if (view) renderReports(view);
+  }
+
+  function bind() {
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keyup', onKeyUp);
+    document.addEventListener('pointerdown', ensureAudio);
+
+    $('btn-finish').addEventListener('click', doFinish);
+    $('btn-pause').addEventListener('click', doPauseToggle);
+    $('btn-start').addEventListener('click', doStart);
+    $('btn-undo').addEventListener('click', doUndo);
+    $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
+    $('btn-end').addEventListener('click', doEndSession);
+    $('btn-settings').addEventListener('click', openSettings);
+    $('btn-assignments').addEventListener('click', () => { screen = 'list'; render(); refreshState(); });
+    $('btn-back-tracker').addEventListener('click', () => { screen = 'tracker'; render(); });
+    $('form-create').addEventListener('submit', createAssignment);
+    $('form-settings').addEventListener('submit', saveSettings);
+    $('import-file').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) importCsv(file);
+      e.target.value = '';
+    });
+
+    $('label-input').addEventListener('input', (e) => {
+      if (view) lsSet(LS_LABEL, { id: view.id, index: view.current.index, text: e.target.value });
+    });
+    $('break-reasons').addEventListener('click', (e) => {
+      const b = e.target.closest('.chip');
+      if (!b || !view || view.status !== 'break') return;
+      const d = breakDraft();
+      setBreakDraft({ reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
+      renderTracker();
+    });
+    $('break-note').addEventListener('input', (e) => setBreakDraft({ note: e.target.value }));
+
+    // export popover
+    const menu = $('export-menu');
+    $('btn-export').addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu.hidden = !menu.hidden;
+      $('btn-export').setAttribute('aria-expanded', String(!menu.hidden));
+    });
+    document.addEventListener('click', (e) => {
+      if (!menu.hidden && !e.target.closest('.popover-wrap')) {
+        menu.hidden = true;
+        $('btn-export').setAttribute('aria-expanded', 'false');
+      }
+    });
+    menu.addEventListener('click', (e) => {
+      if (e.target.closest('a,button')) menu.hidden = true;
+    });
+
+    // delegated actions
+    document.addEventListener('click', async (e) => {
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap]');
+      if (!el) return;
+      if (el.dataset.gap) return resolveGap(el.dataset.gap);
+      if (el.hasAttribute('data-close')) return el.closest('dialog').close();
+      if (el.dataset.complete) {
+        $('dlg-complete').close();
+        sendEvent('ASSIGNMENT_COMPLETED', { set_n_to_graded: el.dataset.complete === 'set' });
+        return;
+      }
+      if (el.dataset.activate) return activate(el.dataset.activate);
+      if (el.dataset.regen) return apiCall('/api/summary', { assignment_id: el.dataset.regen }, 'Summary regenerated');
+      if (el.dataset.exclude) return doToggleExclude(Number(el.dataset.exclude));
+      if (el.dataset.labelEdit) {
+        editingIdx = Number(el.dataset.labelEdit);
+        renderReports(view);
+        return;
+      }
+      switch (el.dataset.action) {
+        case 'complete': return openComplete();
+        case 'reveal-root': return apiCall('/api/reveal', {}, 'Opened the data folder');
+        case 'reveal-assignment': return apiCall('/api/reveal', { assignment_id: view && view.id }, 'Opened the data folder');
+        case 'to-list': screen = 'list'; render(); return undefined;
+        default: return undefined;
+      }
+    });
+
+    // inline label edit
+    const rb = $('reports-body');
+    rb.addEventListener('keydown', (e) => {
+      const inp = e.target.closest('input[data-edit]');
+      if (!inp) return;
+      if (e.key === 'Enter') { e.preventDefault(); commitLabelEdit(inp, true); }
+      if (e.key === 'Escape') { e.preventDefault(); commitLabelEdit(inp, false); }
+    });
+    rb.addEventListener('focusout', (e) => {
+      const inp = e.target.closest('input[data-edit]');
+      if (inp && editingIdx != null && inp.isConnected) commitLabelEdit(inp, true);
+    });
+
+    // dialogs: the gap dialog must be answered; others close on backdrop click
+    // Chrome's close-watcher may ignore preventDefault on `cancel`, so also re-open on close while unanswered.
+    const gapDlg = $('dlg-gap');
+    gapDlg.addEventListener('cancel', (e) => e.preventDefault());
+    gapDlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });
+    gapDlg.addEventListener('close', () => { if (gapPending) gapDlg.showModal(); });
+    for (const id of ['dlg-complete', 'dlg-settings']) {
+      const d = $(id);
+      d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        tick();
+        updateWakeLock();
+        if (!queue.length) refreshState();
+      }
+    });
+    window.addEventListener('pagehide', writeHeartbeat);
+    window.addEventListener('online', () => (queue.length ? flush() : refreshState()));
+  }
+
+  // ------------------------------------------------------------------ start-up
+  async function init() {
+    bind();
+    const ok = await refreshState();
+    if (!ok) {
+      const cached = lsGet(LS_STATE, null);
+      if (cached && cached.state) {
+        server = cached.state;
+        offset = Number(cached.offset) || 0;
+        recomputeView();
+      } else {
+        $('loading').textContent = 'Server not reachable. Start python3 grader.py, then reload this page.';
+      }
+    }
+    if (queue.length) await flush();
+    if (server) checkGapOnLoad();
+    if (!gapPending) writeHeartbeat();
+    lastTick = Date.now();
+    setInterval(tick, 250);
+    setInterval(() => { if (!queue.length && !flushing && document.visibilityState === 'visible') refreshState(); }, POLL_MS);
+  }
+
+  init();
+})();

@@ -20,6 +20,9 @@ def s_to_iso(s: float | None) -> str:
 
 def iso_to_s(iso: str) -> float:
     """ISO 8601 (with offset) -> epoch seconds (float)."""
+    iso = iso.strip()
+    if iso.endswith(("Z", "z")):  # fromisoformat only accepts "Z" from Python 3.11
+        iso = iso[:-1] + "+00:00"
     dt = datetime.fromisoformat(iso)
     if dt.tzinfo is None:
         dt = dt.astimezone()  # treat naive timestamps as local time
