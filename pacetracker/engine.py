@@ -1,0 +1,674 @@
+"""Event-sourced engine (design doc §5, §7).
+
+The append-only event log is the only stored truth. ``Assignment.replay(events)``
+rebuilds every derived quantity (reports, breaks, sessions, balances, statistics)
+from it, so undo, crash recovery and target changes are deterministic.
+
+An event is a dict with the ``events.csv`` columns:
+    event_id (int), assignment_id (str), session_id (int), timestamp (ISO str),
+    event_type (str), payload (dict)
+"""
+from __future__ import annotations
+
+import math
+import statistics
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional
+
+from .timeutil import iso_to_s, local_date, s_to_iso
+
+ASSIGNMENT_CREATED = "ASSIGNMENT_CREATED"
+PARAM_CHANGED = "PARAM_CHANGED"
+SESSION_START = "SESSION_START"
+SESSION_END = "SESSION_END"
+REPORT_FINISHED = "REPORT_FINISHED"
+REPORT_UNDONE = "REPORT_UNDONE"
+REPORT_EXCLUDED = "REPORT_EXCLUDED"
+REPORT_LABELED = "REPORT_LABELED"
+BREAK_START = "BREAK_START"
+BREAK_END = "BREAK_END"
+GAP_CLASSIFIED = "GAP_CLASSIFIED"
+ASSIGNMENT_COMPLETED = "ASSIGNMENT_COMPLETED"
+
+EVENT_TYPES = (
+    ASSIGNMENT_CREATED, PARAM_CHANGED, SESSION_START, SESSION_END, REPORT_FINISHED,
+    REPORT_UNDONE, REPORT_EXCLUDED, REPORT_LABELED, BREAK_START, BREAK_END,
+    GAP_CLASSIFIED, ASSIGNMENT_COMPLETED,
+)
+
+BREAK_REASONS = ("personal", "interruption", "meal", "other")
+GAP_CLASSES = ("active", "break", "session_end")
+
+IDLE, RUNNING, ON_BREAK, COMPLETED = "idle", "running", "break", "completed"
+
+# Tolerance for timestamp ordering (ISO strings carry millisecond precision).
+_EPS = 0.0015
+
+
+class EventError(ValueError):
+    """An event that is invalid in the current state (rejected, never stored)."""
+
+
+def iround(x: float) -> int:
+    """Round half away from zero to an integer number of seconds."""
+    return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
+
+
+# --------------------------------------------------------------------------- records
+
+@dataclass
+class Report:
+    index: int
+    label: str
+    session_id: int
+    start_ts: float
+    finish_ts: float
+    active_exact: float
+    break_s_within: float
+    target_s: int
+    excluded: bool = False
+    assignment_id: str = ""
+
+    @property
+    def active_s(self) -> int:
+        return iround(self.active_exact)
+
+    @property
+    def deviation_s(self) -> int:
+        return self.active_s - self.target_s
+
+    @property
+    def deviation_pct(self) -> float:
+        return 100.0 * self.deviation_s / self.target_s
+
+    @property
+    def display_label(self) -> str:
+        return self.label or str(self.index)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "assignment_id": self.assignment_id,
+            "session_id": self.session_id,
+            "report_index": self.index,
+            "label": self.display_label,
+            "start_ts": s_to_iso(self.start_ts),
+            "finish_ts": s_to_iso(self.finish_ts),
+            "active_s": self.active_s,
+            "break_s_within": iround(self.break_s_within),
+            "target_s": self.target_s,
+            "deviation_s": self.deviation_s,
+            "deviation_pct": round(self.deviation_pct, 2),
+            "excluded": self.excluded,
+        }
+
+
+@dataclass
+class Break:
+    index: int
+    session_id: int
+    start_ts: float
+    end_ts: Optional[float]
+    during_report_index: int
+    reason: str = ""
+    note: str = ""
+    source: str = "user"  # "user" or "gap" (created by GAP_CLASSIFIED)
+
+    def duration(self, now: Optional[float] = None) -> float:
+        end = self.end_ts if self.end_ts is not None else now
+        return 0.0 if end is None else max(0.0, end - self.start_ts)
+
+    def to_dict(self, assignment_id: str = "") -> Dict[str, Any]:
+        return {
+            "assignment_id": assignment_id,
+            "session_id": self.session_id,
+            "break_index": self.index,
+            "start_ts": s_to_iso(self.start_ts),
+            "end_ts": s_to_iso(self.end_ts),
+            "duration_s": iround(self.duration()) if self.end_ts is not None else "",
+            "during_report_index": self.during_report_index,
+            "reason": self.reason,
+            "note": self.note,
+        }
+
+
+@dataclass
+class Session:
+    id: int
+    start_ts: float
+    end_ts: Optional[float] = None
+
+    def wall(self, now: Optional[float] = None) -> float:
+        end = self.end_ts if self.end_ts is not None else now
+        return 0.0 if end is None else max(0.0, end - self.start_ts)
+
+
+@dataclass
+class Current:
+    """The in-progress report interval."""
+    index: int
+    start_ts: Optional[float] = None   # set at the first boundary (session start / previous finish)
+    active_exact: float = 0.0          # active seconds accrued up to `mark`
+    mark: Optional[float] = None       # when running: timestamp from which active time accrues
+    break_s_within: float = 0.0
+    label: str = ""
+
+
+@dataclass
+class ParamChange:
+    ts: float
+    field: str
+    old: Any
+    new: Any
+
+
+# --------------------------------------------------------------------------- assignment
+
+@dataclass
+class Assignment:
+    id: str = ""
+    name: str = ""
+    course: str = ""
+    n_total: int = 0
+    target_s: int = 900
+    created_ts: Optional[float] = None
+    completed_ts: Optional[float] = None
+    status: str = IDLE
+    reports: List[Report] = field(default_factory=list)
+    breaks: List[Break] = field(default_factory=list)
+    sessions: List[Session] = field(default_factory=list)
+    param_changes: List[ParamChange] = field(default_factory=list)
+    cur: Current = field(default_factory=lambda: Current(index=1))
+    last_ts: Optional[float] = None
+    events: List[Dict[str, Any]] = field(default_factory=list)
+
+    # ---- construction
+
+    @classmethod
+    def replay(cls, events: Iterable[Dict[str, Any]]) -> "Assignment":
+        a = cls()
+        for ev in events:
+            a.apply(ev)
+        return a
+
+    # ---- derived properties
+
+    @property
+    def graded(self) -> int:
+        return len(self.reports)
+
+    @property
+    def remaining(self) -> int:
+        return self.n_total - self.graded
+
+    @property
+    def excluded_count(self) -> int:
+        return sum(1 for r in self.reports if r.excluded)
+
+    @property
+    def open_session(self) -> Optional[Session]:
+        if self.sessions and self.sessions[-1].end_ts is None:
+            return self.sessions[-1]
+        return None
+
+    @property
+    def open_break(self) -> Optional[Break]:
+        if self.breaks and self.breaks[-1].end_ts is None:
+            return self.breaks[-1]
+        return None
+
+    @property
+    def current_session_id(self) -> int:
+        """Open session id, else the most recent session id, else 0."""
+        return self.sessions[-1].id if self.sessions else 0
+
+    @property
+    def is_completed(self) -> bool:
+        return self.status == COMPLETED
+
+    @property
+    def in_progress(self) -> bool:
+        """A report is in progress (there is something left to grade and timing has begun)."""
+        return self.remaining > 0 and self.cur.start_ts is not None
+
+    # ---- live quantities at time `now` (epoch seconds)
+
+    def t_cur(self, now: float) -> float:
+        t = self.cur.active_exact
+        if self.status == RUNNING and self.cur.mark is not None:
+            t += max(0.0, now - self.cur.mark)
+        return t
+
+    def active_finished(self) -> float:
+        return float(sum(r.active_s for r in self.reports))
+
+    def active_total(self, now: float) -> float:
+        return self.active_finished() + self.t_cur(now)
+
+    def wall_total(self, now: Optional[float] = None) -> float:
+        return sum(s.wall(now) for s in self.sessions)
+
+    def break_total(self, now: Optional[float] = None) -> float:
+        return sum(b.duration(now) for b in self.breaks)
+
+    def balance_completed(self) -> int:
+        return sum(r.target_s - r.active_s for r in self.reports)
+
+    def balance_live(self, now: float) -> float:
+        b = float(self.balance_completed())
+        if self.in_progress:
+            b -= max(0.0, self.t_cur(now) - self.target_s)
+        return b
+
+    def budget_total(self) -> int:
+        """Σ T_i over finished reports + r·T. Equals N·T when the target never changed."""
+        return sum(r.target_s for r in self.reports) + max(0, self.remaining) * self.target_s
+
+    def budget_remaining(self, now: float) -> float:
+        return self.budget_total() - self.active_total(now)
+
+    def pace(self, history: Optional[List[Report]] = None) -> Dict[str, Any]:
+        """Per-report pace used for projections (§5.3) and which basis was used."""
+        rs = [r for r in self.reports if not r.excluded]
+        if len(rs) >= 3:
+            return {"pace_s": statistics.mean(r.active_s for r in rs), "basis": "assignment"}
+        hist = [r for r in (history or []) if not r.excluded]
+        if hist:
+            ratio = statistics.mean(r.active_s / r.target_s for r in hist)
+            return {"pace_s": ratio * self.target_s, "basis": "historical"}
+        return {"pace_s": float(self.target_s), "basis": "target"}
+
+    def projected_remaining(self, now: float, history: Optional[List[Report]] = None) -> float:
+        r = max(0, self.remaining)
+        return max(0.0, r * self.pace(history)["pace_s"] - (self.t_cur(now) if self.in_progress else 0.0))
+
+    def session_reports(self, session_id: Optional[int] = None) -> List[Report]:
+        sid = self.current_session_id if session_id is None else session_id
+        return [r for r in self.reports if r.session_id == sid]
+
+    # ---- event application
+
+    def apply(self, ev: Dict[str, Any]) -> None:
+        etype = ev.get("event_type")
+        if etype not in EVENT_TYPES:
+            raise EventError(f"Unknown event type: {etype!r}")
+        ts = iso_to_s(ev["timestamp"])
+        p = ev.get("payload") or {}
+
+        if self.created_ts is None:
+            if etype != ASSIGNMENT_CREATED:
+                raise EventError("First event must be ASSIGNMENT_CREATED")
+            self._created(ev, ts, p)
+        else:
+            if etype == ASSIGNMENT_CREATED:
+                raise EventError("Assignment already created")
+            if self.status == COMPLETED:
+                raise EventError("Assignment is completed and read-only")
+            if self.last_ts is not None and ts < self.last_ts - _EPS:
+                raise EventError("Event timestamp is earlier than the previous event")
+            getattr(self, "_" + etype.lower())(ts, p)
+        self.last_ts = ts
+        self.events.append(ev)
+
+    # ---- helpers
+
+    def _require(self, cond: bool, msg: str) -> None:
+        if not cond:
+            raise EventError(msg)
+
+    def _accrue(self, ts: float) -> None:
+        if self.status == RUNNING and self.cur.mark is not None:
+            self.cur.active_exact += max(0.0, ts - self.cur.mark)
+            self.cur.mark = ts
+
+    def _close_break(self, end: float) -> None:
+        b = self.open_break
+        assert b is not None
+        end = max(end, b.start_ts)
+        b.end_ts = end
+        self.cur.break_s_within += end - b.start_ts
+
+    def _end_session(self, end: float) -> None:
+        if self.status == RUNNING:
+            self._accrue(end)
+        elif self.status == ON_BREAK:
+            self._close_break(end)
+        s = self.open_session
+        assert s is not None
+        s.end_ts = max(end, s.start_ts)
+        self.cur.mark = None
+        self.status = IDLE
+
+    @staticmethod
+    def _int(p: Dict[str, Any], key: str, minimum: int) -> int:
+        try:
+            v = int(p[key])
+        except (KeyError, TypeError, ValueError):
+            raise EventError(f"{key} must be an integer")
+        if v < minimum:
+            raise EventError(f"{key} must be ≥ {minimum}")
+        return v
+
+    # ---- handlers
+
+    def _created(self, ev: Dict[str, Any], ts: float, p: Dict[str, Any]) -> None:
+        name = str(p.get("name", "")).strip()
+        self._require(bool(name), "name is required")
+        self.id = str(ev.get("assignment_id", ""))
+        self.name = name
+        self.course = str(p.get("course", "") or "").strip()
+        self.n_total = self._int(p, "n_total", 1)
+        self.target_s = self._int(p, "target_s", 1) if "target_s" in p else 900
+        self.created_ts = ts
+
+    def _param_changed(self, ts: float, p: Dict[str, Any]) -> None:
+        changed = False
+        if "n_total" in p:
+            n = self._int(p, "n_total", 1)
+            self._require(n >= self.graded, f"N cannot be less than the number graded ({self.graded})")
+            if n != self.n_total:
+                self.param_changes.append(ParamChange(ts, "n_total", self.n_total, n))
+                self.n_total, changed = n, True
+        if "target_s" in p:
+            t = self._int(p, "target_s", 1)
+            if t != self.target_s:
+                self.param_changes.append(ParamChange(ts, "target_s", self.target_s, t))
+                self.target_s, changed = t, True
+        for key in ("name", "course"):
+            if key in p:
+                v = str(p[key] or "").strip()
+                self._require(key != "name" or bool(v), "name is required")
+                if v != getattr(self, key):
+                    self.param_changes.append(ParamChange(ts, key, getattr(self, key), v))
+                    setattr(self, key, v)
+                    changed = True
+        self._require(changed, "PARAM_CHANGED changes nothing")
+
+    def _session_start(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status == IDLE, "A session is already active")
+        self.sessions.append(Session(id=len(self.sessions) + 1, start_ts=ts))
+        if self.cur.start_ts is None:
+            self.cur.start_ts = ts
+        self.cur.mark = ts
+        self.status = RUNNING
+
+    def _session_end(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status in (RUNNING, ON_BREAK), "No active session")
+        self._end_session(ts)
+
+    def _break_start(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status == RUNNING, "Can only pause while timing")
+        self._accrue(ts)
+        self.breaks.append(Break(
+            index=len(self.breaks) + 1, session_id=self.current_session_id, start_ts=ts, end_ts=None,
+            during_report_index=self.cur.index,
+            reason=str(p.get("reason", "") or ""), note=str(p.get("note", "") or ""),
+        ))
+        self.cur.mark = None
+        self.status = ON_BREAK
+
+    def _break_end(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status == ON_BREAK, "Not on a break")
+        b = self.open_break
+        self._close_break(ts)
+        if p.get("reason"):
+            b.reason = str(p["reason"])
+        if p.get("note"):
+            b.note = str(p["note"])
+        self.cur.mark = ts
+        self.status = RUNNING
+
+    def _report_finished(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status == RUNNING, "Finish is only available while timing (not on break)")
+        self._require(self.remaining > 0, "All reports are graded — increase N or complete the assignment")
+        self._accrue(ts)
+        c = self.cur
+        label = str(p.get("label") or c.label or "").strip()
+        self.reports.append(Report(
+            index=c.index, label=label, session_id=self.current_session_id,
+            start_ts=c.start_ts if c.start_ts is not None else ts, finish_ts=ts,
+            active_exact=c.active_exact, break_s_within=c.break_s_within,
+            target_s=self.target_s, assignment_id=self.id,
+        ))
+        self.cur = Current(index=c.index + 1, start_ts=ts, mark=ts)
+
+    def _report_undone(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(bool(self.reports), "Nothing to undo")
+        self._accrue(ts)
+        last = self.reports.pop()
+        c = self.cur
+        for b in self.breaks:
+            if b.during_report_index == c.index:
+                b.during_report_index = last.index
+        self.cur = Current(
+            index=last.index, start_ts=last.start_ts,
+            active_exact=last.active_exact + c.active_exact, mark=c.mark,
+            break_s_within=last.break_s_within + c.break_s_within,
+            label=last.label or c.label,
+        )
+
+    def _find_report(self, p: Dict[str, Any]) -> Report:
+        idx = self._int(p, "report_index", 1)
+        for r in self.reports:
+            if r.index == idx:
+                return r
+        raise EventError(f"No finished report #{idx}")
+
+    def _report_excluded(self, ts: float, p: Dict[str, Any]) -> None:
+        r = self._find_report(p)
+        r.excluded = bool(p.get("excluded", not r.excluded))
+
+    def _report_labeled(self, ts: float, p: Dict[str, Any]) -> None:
+        label = str(p.get("label", "") or "").strip()
+        if p.get("report_index") in (None, "", "current"):
+            self.cur.label = label
+        else:
+            self._find_report(p).label = label
+
+    def _gap_classified(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status in (RUNNING, ON_BREAK), "No active session to classify a gap in")
+        cls = p.get("classification")
+        self._require(cls in GAP_CLASSES, f"classification must be one of {GAP_CLASSES}")
+        try:
+            gs = iso_to_s(p["gap_start"])
+        except (KeyError, TypeError, ValueError):
+            raise EventError("gap_start must be an ISO timestamp")
+        self._require(self.last_ts is None or gs >= self.last_ts - _EPS, "gap_start precedes the last event")
+        self._require(gs <= ts + _EPS, "gap_start is after the classification time")
+        gs = min(max(gs, self.last_ts or gs), ts)
+
+        if cls == "active":
+            if self.status == ON_BREAK:  # break actually ended at the last event
+                self._close_break(gs)
+                self.cur.mark = gs
+                self.status = RUNNING
+            # RUNNING: the gap already counts as active time — nothing to change.
+        elif cls == "break":
+            if self.status == RUNNING:
+                self._accrue(gs)
+                self.breaks.append(Break(
+                    index=len(self.breaks) + 1, session_id=self.current_session_id, start_ts=gs, end_ts=ts,
+                    during_report_index=self.cur.index,
+                    reason=str(p.get("reason", "") or "other"),
+                    note=str(p.get("note", "") or "unrecorded gap"), source="gap",
+                ))
+                self.cur.break_s_within += ts - gs
+                self.cur.mark = ts
+            # ON_BREAK: the break simply continues.
+        else:  # session_end at the last event
+            self._end_session(gs)
+
+    def _assignment_completed(self, ts: float, p: Dict[str, Any]) -> None:
+        if self.status in (RUNNING, ON_BREAK):
+            self._end_session(ts)
+        if p.get("set_n_to_graded") and self.graded >= 1 and self.graded != self.n_total:
+            self.param_changes.append(ParamChange(ts, "n_total", self.n_total, self.graded))
+            self.n_total = self.graded
+        self.completed_ts = ts
+        self.cur.mark = None
+        self.status = COMPLETED
+
+    # ---- snapshot for the browser
+
+    def snapshot(self, now: float, history: Optional[List[Report]] = None) -> Dict[str, Any]:
+        """Everything the UI needs; the browser extrapolates live values from the *_ms anchors."""
+        ob, os_ = self.open_break, self.open_session
+        closed_wall = sum(s.wall() for s in self.sessions if s.end_ts is not None)
+        closed_break = sum(b.duration() for b in self.breaks if b.end_ts is not None)
+        pace = self.pace(history)
+        last_ev = self.events[-1] if self.events else None
+        sess = self.sessions[-1] if self.sessions else None
+        return {
+            "id": self.id, "name": self.name, "course": self.course,
+            "n_total": self.n_total, "target_s": self.target_s, "status": self.status,
+            "created_ts": s_to_iso(self.created_ts), "completed_ts": s_to_iso(self.completed_ts),
+            "graded": self.graded, "remaining": self.remaining, "excluded": self.excluded_count,
+            "in_progress": self.in_progress,
+            "current": {
+                "index": self.cur.index, "label": self.cur.label,
+                "started": self.cur.start_ts is not None,
+                "active_s_at_mark": self.cur.active_exact,
+                "mark_ms": None if self.cur.mark is None or self.status != RUNNING else self.cur.mark * 1000,
+            },
+            "open_break": None if ob is None else {
+                "index": ob.index, "start_ms": ob.start_ts * 1000, "reason": ob.reason, "note": ob.note,
+                "during_report_index": ob.during_report_index},
+            "open_session": None if os_ is None else {"id": os_.id, "start_ms": os_.start_ts * 1000},
+            "closed": {
+                "wall_s": closed_wall, "break_s": closed_break,
+                "break_count": len(self.breaks), "active_finished_s": self.active_finished(),
+            },
+            "balance_completed_s": self.balance_completed(),
+            "budget_total_s": self.budget_total(),
+            "pace_s": pace["pace_s"], "pace_basis": pace["basis"],
+            "stats": {
+                "session": deviation_stats(self.session_reports()),
+                "session_id": self.current_session_id,
+                "session_break_s": sum(b.duration() for b in self.breaks
+                                       if b.session_id == self.current_session_id and b.end_ts is not None),
+                "session_wall_closed_s": 0.0 if sess is None or sess.end_ts is None else sess.wall(),
+                "assignment": deviation_stats(self.reports),
+                "historical": deviation_stats(history or []),
+            },
+            "reports": [r.to_dict() for r in self.reports],
+            "breaks": [b.to_dict(self.id) for b in self.breaks],
+            "sessions": [{"id": s.id, "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
+                          "wall_s": iround(s.wall()) if s.end_ts is not None else None}
+                         for s in self.sessions],
+            "param_changes": [{"ts": s_to_iso(c.ts), "field": c.field, "old": c.old, "new": c.new}
+                              for c in self.param_changes],
+            "last_event": None if last_ev is None else {
+                "event_id": last_ev.get("event_id"), "event_type": last_ev["event_type"],
+                "timestamp": last_ev["timestamp"], "ts_ms": iso_to_s(last_ev["timestamp"]) * 1000},
+        }
+
+
+# --------------------------------------------------------------------------- statistics
+
+def deviation_stats(reports: Iterable[Report]) -> Dict[str, Any]:
+    """§5.4 statistics over non-excluded reports."""
+    rs = [r for r in reports if not r.excluded]
+    n = len(rs)
+    if n == 0:
+        return {"count": 0, "mean_dev_s": None, "mad_s": None, "mean_dev_pct": None, "on_target_rate": None}
+    devs = [r.deviation_s for r in rs]
+    return {
+        "count": n,
+        "mean_dev_s": statistics.mean(devs),
+        "mad_s": statistics.mean(abs(d) for d in devs),
+        "mean_dev_pct": statistics.mean(r.deviation_pct for r in rs),
+        "on_target_rate": sum(1 for r in rs if r.active_s <= r.target_s) / n,
+    }
+
+
+def duration_stats(values: List[float]) -> Dict[str, Any]:
+    """Count, mean, median, sample SD, min, max, quartiles and IQR (§5.5)."""
+    n = len(values)
+    out: Dict[str, Any] = {"count": n, "mean": None, "median": None, "std": None,
+                           "min": None, "max": None, "q1": None, "q3": None, "iqr": None}
+    if n == 0:
+        return out
+    out.update(mean=statistics.mean(values), median=statistics.median(values),
+               min=min(values), max=max(values))
+    if n >= 2:
+        out["std"] = statistics.stdev(values)
+        q1, _, q3 = statistics.quantiles(values, n=4, method="inclusive")
+        out.update(q1=q1, q3=q3, iqr=q3 - q1)
+    else:
+        out.update(std=0.0, q1=values[0], q3=values[0], iqr=0.0)
+    return out
+
+
+def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict[str, Any]:
+    """All figures for the completion summary (§5.5, §8). `history` excludes `a` itself."""
+    history = [r for r in (history or []) if r.assignment_id != a.id]
+    rs = [r for r in a.reports if not r.excluded]
+    times = [float(r.active_s) for r in rs]
+    wall, brk = a.wall_total(), a.break_total()
+    active = a.active_finished() + (a.cur.active_exact if a.in_progress else 0.0)
+
+    breaks = [b for b in a.breaks if b.end_ts is not None]
+    durations = [b.duration() for b in breaks]
+
+    sessions = []
+    for s in a.sessions:
+        srs = a.session_reports(s.id)
+        srs_inc = [r.active_s for r in srs if not r.excluded]
+        sessions.append({
+            "session_id": s.id, "date": local_date(s.start_ts),
+            "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
+            "wall_s": s.wall(), "reports": len(srs),
+            "mean_report_s": statistics.mean(srs_inc) if srs_inc else None,
+            "break_s": sum(b.duration() for b in breaks if b.session_id == s.id),
+            "break_count": sum(1 for b in breaks if b.session_id == s.id),
+        })
+
+    half = len(times) // 2
+    first = times[:half]
+    second = times[len(times) - half:] if half else []
+
+    dev_a = deviation_stats(a.reports)
+    dev_h = deviation_stats(history)
+    diff_pct = (dev_a["mean_dev_pct"] - dev_h["mean_dev_pct"]
+                if dev_a["mean_dev_pct"] is not None and dev_h["mean_dev_pct"] is not None else None)
+
+    # cumulative balance by report index (for charts)
+    cum, cum_balance = 0, []
+    for r in a.reports:
+        cum += r.target_s - r.active_s
+        cum_balance.append(cum)
+
+    first_ts = a.sessions[0].start_ts if a.sessions else a.created_ts
+    last_ts = (a.sessions[-1].end_ts or a.last_ts) if a.sessions else a.completed_ts
+    return {
+        "assignment_id": a.id, "name": a.name, "course": a.course,
+        "created_ts": s_to_iso(a.created_ts), "completed_ts": s_to_iso(a.completed_ts),
+        "date_from": local_date(first_ts) if first_ts else "",
+        "date_to": local_date(last_ts) if last_ts else "",
+        "n_total": a.n_total, "graded": a.graded, "excluded": a.excluded_count,
+        "target_s": a.target_s,
+        "target_changes": [{"ts": s_to_iso(c.ts), "old": c.old, "new": c.new}
+                           for c in a.param_changes if c.field == "target_s"],
+        "n_changes": [{"ts": s_to_iso(c.ts), "old": c.old, "new": c.new}
+                      for c in a.param_changes if c.field == "n_total"],
+        "sessions_count": len(a.sessions),
+        "wall_s": wall, "active_s": active, "break_s": brk,
+        "budget_s": a.budget_total(), "budget_minus_active_s": a.budget_total() - active,
+        "final_balance_s": a.balance_completed(),
+        "durations": duration_stats(times),
+        "deviation": dev_a,
+        "historical_deviation": dev_h,
+        "historical_assignments": len({r.assignment_id for r in history}),
+        "diff_mean_dev_pct_vs_hist": diff_pct,
+        "breaks": {
+            "count": len(breaks), "total_s": sum(durations),
+            "mean_s": statistics.mean(durations) if durations else None,
+            "longest_s": max(durations) if durations else None,
+            "ratio_to_wall": (brk / wall) if wall > 0 else None,
+        },
+        "sessions": sessions,
+        "first_half_mean_s": statistics.mean(first) if first else None,
+        "second_half_mean_s": statistics.mean(second) if second else None,
+        "cumulative_balance": cum_balance,
+        "report_rows": [r.to_dict() for r in a.reports],
+        "break_rows": [b.to_dict(a.id) for b in breaks],
+    }
