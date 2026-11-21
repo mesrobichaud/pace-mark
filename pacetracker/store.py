@@ -137,6 +137,7 @@ class Store:
         self.lock = threading.RLock()
         self.assignments: Dict[str, Assignment] = {}
         self.load_errors: Dict[str, str] = {}
+        self.summary_errors: Dict[str, str] = {}
         self._seen_uids: Dict[str, set] = {}
         self.settings = dict(DEFAULT_SETTINGS)
         self._load_settings()
@@ -254,8 +255,16 @@ class Store:
                 seen.add(uid)
             self._write_derived(trial)
             if trial.is_completed:
-                self.write_summary(aid)
+                self._try_summary(aid)
             return trial, True
+
+    def _try_summary(self, aid: str) -> None:
+        """Generate the summary; a failure must never undo or block an already-stored event."""
+        try:
+            self.write_summary(aid)
+            self.summary_errors.pop(aid, None)
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI via state.summary_errors
+            self.summary_errors[aid] = f"{type(e).__name__}: {e}"
 
     def _append_event_row(self, aid: str, ev: Dict[str, Any], header: bool) -> None:
         p = self.path(aid, "events")
@@ -302,5 +311,5 @@ class Store:
             self.assignments[aid] = a
             self._write_derived(a)
             if a.is_completed:
-                self.write_summary(aid)
+                self._try_summary(aid)
             return a

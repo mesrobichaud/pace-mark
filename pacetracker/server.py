@@ -58,6 +58,7 @@ def build_state(store: Store) -> Dict[str, Any]:
             "settings": dict(store.settings),
             "assignments": rows,
             "load_errors": store.load_errors,
+            "summary_errors": store.summary_errors,
             "active": None if active is None else active.snapshot(
                 now, store.history_reports(exclude_id=active.id)),
         }

@@ -1,0 +1,97 @@
+# Grading Pace Tracker
+
+A timing tool for marking a batch of reports against a per-report time target. Unlike a
+countdown timer, it never resets or expires. It keeps a continuous record of how long each report took,
+your running balance (ahead of or behind target), break time, and the remaining workload,
+across as many sittings and days as an assignment takes.
+
+The specification is in [grading-pace-tracker-design.md](grading-pace-tracker-design.md).
+
+## Run
+
+```bash
+python3 grader.py                    # opens http://127.0.0.1:8765/ ; data goes to ./data
+python3 grader.py --data-dir ~/marking-data --port 8800 --no-browser
+```
+
+Requires Python ≥ 3.8 and nothing else: the tool uses only the standard library and has no
+network dependency. The server binds to `127.0.0.1` only. Stopping it (Ctrl+C) is always safe,
+because every event is written to disk as it happens.
+
+## Using it
+
+1. **Create an assignment**: name, optional course, number of reports `N`, and target time `T` (default 15:00).
+2. **Start session**: the clock for report #1 starts immediately.
+3. **Finish report** (Space / Enter) records the report and starts the next one. You can type a
+   label (student ID) first; press `L` to jump to the label field, then Enter.
+4. **Pause** (`B`) for breaks. Pick a reason (personal, interruption, meal, other) and an
+   optional note while paused. Finish is disabled during a break.
+5. **End session** at the end of a sitting. The report in progress keeps its time, and the gap
+   until the next *Start session* counts as neither active nor break time.
+6. **Complete assignment** writes the final CSVs and a summary (Markdown plus printable HTML with charts).
+
+| Key | Action |
+|---|---|
+| Space / Enter | Finish report |
+| B | Pause / resume |
+| Ctrl+Z (⌘Z) | Undo last finish (unlimited) |
+| X | Toggle exclude on the last report |
+| L | Focus label field (Esc to leave) |
+
+If the page was closed (or the laptop slept) during a session, you're asked on return how the
+gap should count: active time on the current report, a break, or the session ending at the last event.
+
+## Data
+
+Everything is plain CSV under the data folder (default `./data`, which is **git-ignored**
+because it contains student labels):
+
+```
+data/
+  assignments.csv                         one row per assignment (cumulative index)
+  settings.json
+  2026-11-21_bme-550-lab-3/
+    2026-11-21_bme-550-lab-3_events.csv   canonical append-only event log
+    2026-11-21_bme-550-lab-3_reports.csv  derived
+    2026-11-21_bme-550-lab-3_breaks.csv   derived
+    2026-11-21_bme-550-lab-3_summary.md / .html
+```
+
+The design is **event-sourced**. `events.csv` is the only source of truth, and every other file
+and every number on screen is recomputed from it, which makes undo, crash recovery and target
+changes deterministic. To move an assignment to another machine, copy its folder into
+the other data folder (or use *Import events.csv*). To delete an assignment, delete its folder
+while the server is stopped.
+
+Historical statistics pool every report from all completed assignments in the data folder.
+
+## Implementation decisions (design doc §11)
+
+| Open decision | Choice |
+|---|---|
+| 1. Storage | Local Python app: stdlib `http.server` plus browser UI, with direct CSV file I/O. The browser also queues events in `localStorage` if the server is unreachable. |
+| 2. Prominent "time left" | Budget remaining (D-6); projected remaining and ETA are shown alongside |
+| 3. First report start | At *Start session* |
+| 4. Historical scope | All completed assignments |
+| 5. Outliers | All non-excluded reports; no outlier view |
+| 6. Summary format | Markdown + printable HTML with inline SVG charts |
+| 7. Break reasons | Presets plus an optional free-text note (an extra `note` column in `breaks.csv`) |
+
+Smaller interpretations:
+
+- **Budget** (D-6) is `Σ T_i (finished) + r·T − A_active`. This equals `N·T − A_active` unless `T`
+  was changed mid-assignment, and it stays consistent with the balance.
+- **Gap prompt** (FR-18) is skipped when the page was open within the last 60 s (a plain reload).
+  It is also triggered if the computer slept for more than 5 minutes with the page open.
+- **Finishing past N** is blocked; raise `N` in Settings, or complete the assignment.
+- **Event timestamps** are captured in the browser at the moment of the key press and stored
+  with millisecond precision; durations in derived CSVs are integer seconds.
+
+## Development
+
+```bash
+python3 -m unittest discover -s tests -t .    # includes the §10 acceptance criteria
+```
+
+Layout: `pacetracker/engine.py` (event replay and statistics), `store.py` (CSV persistence),
+`server.py` (JSON API), `summary.py` (summary documents), `static/` (UI); `grader.py` is the entry point.
