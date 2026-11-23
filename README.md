@@ -17,8 +17,10 @@ because every event is written to disk as it happens.
 
 1. **Create an assignment**: name, optional course, number of reports `N`, and target time `T` (default 15:00).
 2. **Start session**: the clock for report #1 starts immediately.
-3. **Finish report** (Space / Enter) records the report and starts the next one. You can type a
-   label (student ID) first; press `L` to jump to the label field, then Enter.
+3. **Finish report** (Space / Enter) records the report and starts the next one. You can
+   optionally type a label first, such as a note for yourself; press `L` to jump to the label
+   field, then Enter. Labels are not needed for any statistic. Do not enter student names, IDs
+   or other identifying information (see [Privacy](#privacy)).
 4. **Pause** (`B`) for breaks. Pick a reason (personal, interruption, meal, other) and an
    optional note while paused. Finish is disabled during a break.
 5. **Overhead** (`O`, or *+ Overhead* in the current-report header) for marking work that isn't
@@ -44,7 +46,7 @@ gap should count: active time on the current report, overhead, a break, or the s
 ## Data
 
 Everything is plain CSV under the data folder (default `./data`, which is **git-ignored**
-because it contains student labels):
+because it is your personal marking record):
 
 ```
 data/
@@ -64,6 +66,16 @@ the other data folder (or use *Import events.csv*). To delete an assignment, del
 while the server is stopped.
 
 Historical statistics pool every report from all completed assignments in the data folder.
+
+## Privacy
+
+- The tool records **times**, not student information: report numbers, durations, breaks and
+  overhead. It makes no network requests and listens only on `127.0.0.1`. Your data stays in
+  the local data folder.
+- Labels, notes and assignment names are free text. Whatever you type into them is stored in
+  the CSV files and appears in the summary documents. Do not enter student names, IDs or other
+  identifying information.
+- No marking data has ever been committed to this repository.
 
 ## Implementation decisions (design doc §11)
 
