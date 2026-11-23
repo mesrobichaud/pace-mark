@@ -272,7 +272,8 @@ legend { padding: 0 6px; font-weight: 650; font-size: .9rem; }
 .neg { color: var(--bad); }
 
 .rows { display: flex; flex-direction: column; gap: 10px; padding: 12px 18px; }
-.row-line { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 10px; align-items: start; }
+/* Label column fits "PERFORMANCE" (uppercase + letter-spacing); rem so it scales with font size and zoom. */
+.row-line { display: grid; grid-template-columns: 8.5rem minmax(0, 1fr); gap: 10px; align-items: start; }
 .row-line + .row-line { border-top: 1px solid var(--border); padding-top: 10px; }
 .row-k { font-weight: 650; color: var(--muted); font-size: .85rem; text-transform: uppercase; letter-spacing: .06em; padding-top: 3px; }
 .row-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; }
