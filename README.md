@@ -1,11 +1,7 @@
 # Grading Pace Tracker
 
-A timing tool for marking a batch of reports against a per-report time target. Unlike a
-countdown timer, it never resets or expires. It keeps a continuous record of how long each report took,
-your running balance (ahead of or behind target), break time, and the remaining workload,
-across as many sittings and days as an assignment takes.
-
-The original v0.1 design brief (`grading-pace-tracker-design.md`) is kept outside the repo; the "design doc §" references in the code and tests point to it. Features added since then are tracked in GitHub issues.
+A timing tool for marking a batch of reports against a per-report time target. It keeps a continuous record of how long each report took,
+performance (ahead of or behind target), break time, and the remaining workload. 
 
 ## Run
 
