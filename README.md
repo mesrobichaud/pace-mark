@@ -6,7 +6,7 @@ performance (ahead of or behind target), break time, and the remaining workload.
 ## Run
 
 ```bash
-python3 grader.py                    # opens http://127.0.0.1:8765/ ; data goes to ./data
+python3 grader.py                    # opens http://127.0.0.1:8765/ ; data goes to your user data folder
 python3 grader.py --data-dir ~/marking-data --port 8800 --no-browser
 ```
 
@@ -45,11 +45,24 @@ gap should count: active time on the current report, overhead, a break, or the s
 
 ## Data
 
-Everything is plain CSV under the data folder (default `./data`, which is **git-ignored**
-because it is your personal marking record):
+Everything is plain CSV in a data folder **outside the code folder**, in your operating
+system's per-user app-data location:
+
+| OS | Data folder |
+|---|---|
+| macOS | `~/Library/Application Support/PaceMarker` |
+| Windows | `%APPDATA%\PaceMarker` |
+| Linux / other | `$XDG_DATA_HOME/PaceMarker`, or `~/.local/share/PaceMarker` |
+
+To use another folder, pass `--data-dir`, or set the `PACEMARKER_DATA_DIR` environment
+variable (`--data-dir` wins). The folder in use is printed at startup and shown on the
+Assignments screen; *Open data folder* opens it. Earlier versions kept data in `./data` inside
+the code folder; if that folder still holds data, a notice at startup says so. Data is never
+moved automatically: move the folder's contents into the new folder, or keep using it with
+`--data-dir ./data`.
 
 ```
-data/
+PaceMarker/
   assignments.csv                         one row per assignment (cumulative index)
   settings.json
   2026-11-21_bme-550-lab-3/
@@ -71,7 +84,7 @@ Historical statistics pool every report from all completed assignments in the da
 
 - The tool records **times**, not student information: report numbers, durations, breaks and
   overhead. It makes no network requests and listens only on `127.0.0.1`. Your data stays in
-  the local data folder.
+  a local folder outside the code folder, so it can't be committed to git by accident.
 - Labels, notes and assignment names are free text. Whatever you type into them is stored in
   the CSV files and appears in the summary documents. Do not enter student names, IDs or other
   identifying information.
