@@ -33,8 +33,8 @@ class StoreTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def make(self, name="BME 550 Lab 3", n=10, t=900, start=T0):
-        a = self.store.create_assignment(name, "BME 550", n, t, ts_ms=int(start * MS))
+    def make(self, name="ENG 123 Lab 3", n=10, t=900, start=T0):
+        a = self.store.create_assignment(name, "ENG 123", n, t, ts_ms=int(start * MS))
         return a.id
 
     def ev(self, aid, etype, t, **payload):
@@ -48,7 +48,7 @@ class StoreTests(unittest.TestCase):
 
     def test_file_layout_and_naming(self):
         aid = self.make()
-        self.assertRegex(aid, r"^\d{4}-\d{2}-\d{2}_bme-550-lab-3$")
+        self.assertRegex(aid, r"^\d{4}-\d{2}-\d{2}_eng-123-lab-3$")
         for table in ("events", "reports", "breaks"):
             self.assertTrue((self.dir / aid / f"{aid}_{table}.csv").exists(), table)
         self.assertTrue((self.dir / "assignments.csv").exists())
@@ -147,7 +147,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(int(idx["wall_s"]), 3401)  # session closes at completion; last second is no report's
         self.assertTrue(idx["completed_ts"])
         md = (folder / f"{aid}_summary.md").read_text()
-        self.assertIn("BME 550 Lab 3", md)
+        self.assertIn("ENG 123 Lab 3", md)
 
     def test_ac9_history_across_assignments(self):
         a1 = self.make("Lab 1")

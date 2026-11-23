@@ -65,11 +65,11 @@ moved automatically: move the folder's contents into the new folder, or keep usi
 PaceMarker/
   assignments.csv                         one row per assignment (cumulative index)
   settings.json
-  2026-11-21_bme-550-lab-3/
-    2026-11-21_bme-550-lab-3_events.csv   canonical append-only event log
-    2026-11-21_bme-550-lab-3_reports.csv  derived
-    2026-11-21_bme-550-lab-3_breaks.csv   derived (breaks and overhead, `kind` column)
-    2026-11-21_bme-550-lab-3_summary.md / .html
+  2026-11-21_eng-123-lab-3/
+    2026-11-21_eng-123-lab-3_events.csv   canonical append-only event log
+    2026-11-21_eng-123-lab-3_reports.csv  derived
+    2026-11-21_eng-123-lab-3_breaks.csv   derived (breaks and overhead, `kind` column)
+    2026-11-21_eng-123-lab-3_summary.md / .html
 ```
 
 The design is **event-sourced**. `events.csv` is the only source of truth, and every other file

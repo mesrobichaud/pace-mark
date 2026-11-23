@@ -33,8 +33,8 @@ class Events:
         return Assignment.replay(self.events)
 
 
-def created(aid: str = "a1", n: int = 6, target: int = 900, name: str = "BME 550 Lab 3",
-            course: str = "BME 550") -> Events:
+def created(aid: str = "a1", n: int = 6, target: int = 900, name: str = "ENG 123 Lab 3",
+            course: str = "ENG 123") -> Events:
     return Events(aid).add(engine.ASSIGNMENT_CREATED, name=name, course=course, n_total=n, target_s=target)
 
 
@@ -150,7 +150,7 @@ class TestNormalAssignment(SummaryTestBase):
         self.assertEqual(hpos, sorted(hpos))
 
     def test_header(self) -> None:
-        self.assertIn("BME 550 Lab 3", self.md)
+        self.assertIn("ENG 123 Lab 3", self.md)
         self.assertIn(self.st["date_from"], self.md)
         self.assertIn(self.st["date_to"], self.md)
         self.assertNotEqual(self.st["date_from"], self.st["date_to"])

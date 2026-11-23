@@ -13,7 +13,7 @@ class Log:
     """Builds an event log on a virtual clock measured in seconds from T0."""
 
     def __init__(self, aid: str = "test", name: str = "Lab 3", n_total: int = 10, target_s: int = 900,
-                 course: str = "BME 550"):
+                 course: str = "ENG 123"):
         self.aid = aid
         self.t = 0.0
         self.events: List[Dict[str, Any]] = []
