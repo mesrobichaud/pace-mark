@@ -12,4 +12,5 @@ __pycache__/
 *.swp
 
 # Design documents are kept locally, not in the repo
-grading-pace-tracker-design*.md
+proposed-design.md
+design-v*.md

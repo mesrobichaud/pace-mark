@@ -10,8 +10,7 @@ python3 grader.py                    # opens http://127.0.0.1:8765/ ; data goes 
 python3 grader.py --data-dir ~/marking-data --port 8800 --no-browser
 ```
 
-Requires Python ≥ 3.8 and nothing else: the tool uses only the standard library and has no
-network dependency. The server binds to `127.0.0.1` only. Stopping it (Ctrl+C) is always safe,
+Requires Python ≥ 3.8 and uses only the standard library. The server binds to `127.0.0.1` with no network dependency. Stopping it (Ctrl+C) is always safe,
 because every event is written to disk as it happens.
 
 ## Using it
