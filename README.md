@@ -26,13 +26,13 @@ because every event is written to disk as it happens.
 5. **Overhead** (`O`, or *+ Overhead* in the current-report header) for marking work that isn't
    on one report: calibration, cross-checks, rubric questions, class-wide feedback. The report
    clock freezes and an overhead clock runs; press `O` or *End overhead* to go back. Overhead
-   counts toward **on-task** time only. Budget, balance, ETA and Performance stay report-only.
+   counts toward **on-task** time only. Session average, balance, ETA and Performance stay report-only.
 6. **End session** at the end of a sitting. The report in progress keeps its time, and the gap
    until the next *Start session* counts as neither active nor break time.
 7. **Complete assignment** writes the final CSVs and a summary (Markdown plus printable HTML with charts).
 
 You can change `N` and `T` in Settings at any time. Finished reports keep the target they were
-timed against, and the budget counts them at that target. Once all `N` reports are graded,
+timed against, and balance and Performance count them at that target. Once all `N` reports are graded,
 Finish is disabled: raise `N` in Settings to keep going, or complete the assignment.
 
 | Key | Action |

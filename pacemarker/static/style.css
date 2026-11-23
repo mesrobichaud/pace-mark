@@ -261,13 +261,13 @@ legend { padding: 0 6px; font-weight: 650; font-size: .9rem; }
 /* ---------------------------------------------------------------- stats */
 .stats { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; }
 .stat-group { display: grid; gap: 1px; background: var(--border); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow); }
-.counts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-.timeleft { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); }
+/* Both groups split into three equal columns, so they line up when stacked. */
+.counts, .timeleft { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stat { background: var(--surface); padding: 12px 14px; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
 .stat-k { font-size: .8rem; color: var(--muted); font-weight: 650; text-transform: uppercase; letter-spacing: .06em; }
-.stat-v { font-size: 1.7rem; font-weight: 650; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Values wrap only at spaces (e.g. an ETA with a weekday), never mid-number. */
+.stat-v { font-size: 1.7rem; font-weight: 650; line-height: 1.2; overflow: hidden; }
 .stat-n { font-size: .8rem; color: var(--muted); min-height: 1.2em; }
-.stat-headline .stat-v { font-size: 2.5rem; }
 .pos { color: var(--good); }
 .neg { color: var(--bad); }
 
@@ -345,10 +345,8 @@ kbd { font-family: var(--mono); font-size: .78rem; padding: 1px 6px; border: 1px
 @media (max-width: 560px) {
   .screen { padding: 12px 12px 32px; gap: 12px; }
   .card { padding: 14px; }
-  .timeleft { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .timeleft .stat-headline { grid-column: 1 / -1; }
+  .stat { padding: 10px; }
   .stat-v { font-size: 1.4rem; }
-  .stat-headline .stat-v { font-size: 2.2rem; }
   .row-line { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .row-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .field-wide { grid-column: 1 / -1; }

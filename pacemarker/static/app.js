@@ -164,22 +164,20 @@
     const onTask = active + ovh;
     const over = Math.max(0, tcur - a.target_s);
     const balance = a.balance_completed_s - (a.in_progress ? over : 0);
-    const budgetLeft = a.budget_total_s - active;
     const remaining = Math.max(0, a.remaining);
     const projLeft = Math.max(0, remaining * a.pace_s - (a.in_progress ? tcur : 0));
     const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
     const sessOverhead = a.stats.session_overhead_s + ohCur;
     return {
-      tcur, wall, brk, breakCur, ohCur, ovh, active, onTask, over, balance, budgetLeft, projLeft,
+      tcur, wall, brk, breakCur, ohCur, ovh, active, onTask, over, balance, projLeft,
       eta: t + projLeft * 1000, sessWall, sessBreak, sessOverhead,
     };
   }
 
   // ------------------------------------------------------------------ optimistic updates
-  function recomputeBudget(a) {
+  function recomputeRemaining(a) {
     a.remaining = a.n_total - a.graded;
-    a.budget_total_s = a.reports.reduce((s, r) => s + r.target_s, 0) + Math.max(0, a.remaining) * a.target_s;
   }
 
   function applyOptimistic(a, ev) {
@@ -298,7 +296,7 @@
         a.closed.active_finished_s += act;
         a.balance_completed_s += a.target_s - act;
         a.current = { index: c.index + 1, label: '', started: true, active_s_at_mark: 0, mark_ms: t };
-        recomputeBudget(a);
+        recomputeRemaining(a);
         break;
       }
       case 'REPORT_UNDONE': {
@@ -314,7 +312,7 @@
         a.closed.active_finished_s -= last.active_s;
         a.balance_completed_s -= last.target_s - last.active_s;
         if (last.excluded) a.excluded -= 1;
-        recomputeBudget(a);
+        recomputeRemaining(a);
         break;
       }
       case 'REPORT_EXCLUDED': {
@@ -336,12 +334,12 @@
       }
       case 'PARAM_CHANGED':
         for (const k of ['n_total', 'target_s', 'name', 'course']) if (k in p) a[k] = p[k];
-        recomputeBudget(a);
+        recomputeRemaining(a);
         break;
       case 'ASSIGNMENT_COMPLETED':
         if (a.open_session) endSession();
         if (p.set_n_to_graded && a.graded >= 1) a.n_total = a.graded;
-        recomputeBudget(a);
+        recomputeRemaining(a);
         a.status = 'completed';
         a.completed_ts = isoLocal(t);
         break;
@@ -1103,9 +1101,15 @@
     setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
     setVal('s-balance-n', bal > 0 ? 'ahead of target' : bal < 0 ? 'behind target' : 'on target');
 
-    const bl = Math.round(L.budgetLeft);
-    setVal('s-budget', bl < 0 ? MINUS + hms(L.budgetLeft) : hms(L.budgetLeft), bl < 0 ? 'neg' : '');
-    setVal('s-budget-n', bl < 0 ? 'over budget' : `of ${hms(a.budget_total_s)} budget (N·T)`);
+    // Mean active time of this session's finished, non-excluded reports. Session-only on purpose: the
+    // whole-assignment mean already appears as the pace under Projected left.
+    const sessReports = a.reports.filter((r) => r.session_id === a.stats.session_id);
+    const counted = sessReports.filter((r) => !r.excluded);
+    const nx = sessReports.length - counted.length;
+    setVal('s-avg', counted.length ? hms(counted.reduce((s, r) => s + r.active_s, 0) / counted.length) : '--:--');
+    setVal('s-avg-n', counted.length
+      ? `${counted.length} report${counted.length === 1 ? '' : 's'}${nx ? ` · ${nx} excluded` : ''}`
+      : 'no reports finished this session');
 
     setVal('s-proj', allDone ? '—' : hms(L.projLeft));
     let basis;
