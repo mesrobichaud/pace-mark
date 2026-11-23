@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Grading Pace Tracker — start the local server and open the UI.
+"""Pace Marker — start the local server and open the UI.
 
     python3 grader.py                     # data in ./data, opens the browser
     python3 grader.py --data-dir ~/marking --port 8765 --no-browser
@@ -15,13 +15,13 @@ from pathlib import Path
 if sys.version_info < (3, 8):
     sys.exit("Python 3.8 or newer is required.")
 
-from pacetracker import __version__
-from pacetracker.server import serve
-from pacetracker.store import Store
+from pacemarker import __version__
+from pacemarker.server import serve
+from pacemarker.store import Store
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Grading Pace Tracker")
+    ap = argparse.ArgumentParser(description="Pace Marker")
     ap.add_argument("--data-dir", type=Path, default=Path(__file__).resolve().parent / "data",
                     help="folder for CSVs and summaries (default: ./data)")
     ap.add_argument("--port", type=int, default=8765, help="preferred port (default: 8765)")
@@ -31,7 +31,7 @@ def main() -> None:
     store = Store(args.data_dir.expanduser())
     httpd = serve(store, args.port)
     url = f"http://127.0.0.1:{httpd.server_address[1]}/"
-    print(f"Grading Pace Tracker {__version__}")
+    print(f"Pace Marker {__version__}")
     print(f"  UI:   {url}")
     print(f"  Data: {store.dir.resolve()}")
     for aid, err in store.load_errors.items():

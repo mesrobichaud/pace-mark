@@ -1,4 +1,4 @@
-/* Grading Pace Tracker: browser UI.
+/* Pace Marker: browser UI.
  *
  * The server is the only source of derived values. Every POST returns the full state; between
  * events, live values are extrapolated from the snapshot's *_ms anchors with the wall clock
@@ -1035,7 +1035,7 @@
 
   function renderLive() {
     if (!server || !view || screen === 'list') {
-      document.title = 'Grading Pace Tracker';
+      document.title = 'Pace Marker';
       return;
     }
     const a = view;

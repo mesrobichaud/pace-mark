@@ -66,7 +66,7 @@ def build_state(store: Store) -> Dict[str, Any]:
 
 def make_handler(store: Store):
     class Handler(BaseHTTPRequestHandler):
-        server_version = f"PaceTracker/{__version__}"
+        server_version = f"PaceMarker/{__version__}"
 
         def log_message(self, fmt: str, *args: Any) -> None:  # quiet console
             pass

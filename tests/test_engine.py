@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from pacetracker.engine import (
+from pacemarker.engine import (
     ASSIGNMENT_COMPLETED, BREAK_END, BREAK_START, GAP_CLASSIFIED, PARAM_CHANGED, REPORT_EXCLUDED,
     REPORT_FINISHED, REPORT_LABELED, REPORT_UNDONE, SESSION_END, SESSION_START, EventError,
     deviation_stats, duration_stats, summary_stats,

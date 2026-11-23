@@ -1,4 +1,4 @@
-# Grading Pace Tracker
+# Pace Marker: Tracking tools for grading
 
 A timing tool for marking a batch of reports against a per-report time target. It keeps a continuous record of how long each report took,
 performance (ahead of or behind target), break time, and the remaining workload. 
@@ -105,5 +105,5 @@ Smaller interpretations:
 python3 -m unittest discover -s tests -t .    # includes the §10 acceptance criteria
 ```
 
-Layout: `pacetracker/engine.py` (event replay and statistics), `store.py` (CSV persistence),
+Layout: `pacemarker/engine.py` (event replay and statistics), `store.py` (CSV persistence),
 `server.py` (JSON API), `summary.py` (summary documents), `static/` (UI); `grader.py` is the entry point.

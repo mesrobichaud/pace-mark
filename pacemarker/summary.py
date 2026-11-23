@@ -471,7 +471,7 @@ def _render_html(st: Dict[str, Any], header: Dict[str, Any], blocks: List[Block]
     if open_section:
         parts.append("</section>")
     gen = dict(header["kv"]).get("Generated", "")
-    parts.append(f"<footer>Generated {_e(gen)} by Grading Pace Tracker from the assignment event log.</footer>")
+    parts.append(f"<footer>Generated {_e(gen)} by Pace Marker from the assignment event log.</footer>")
     return ("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
             f"<title>Summary: {_e(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n"

@@ -1,13 +1,13 @@
-"""Tests for pacetracker.summary (design doc §8, AC-8)."""
+"""Tests for pacemarker.summary (design doc §8, AC-8)."""
 from __future__ import annotations
 
 import unittest
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional
 
-from pacetracker import engine, summary
-from pacetracker.engine import Assignment
-from pacetracker.timeutil import fmt_hms, ms_to_iso
+from pacemarker import engine, summary
+from pacemarker.engine import Assignment
+from pacemarker.timeutil import fmt_hms, ms_to_iso
 
 T0 = 1_795_000_000  # fixed epoch seconds (whole seconds keep ISO round-trips exact)
 
