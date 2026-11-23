@@ -11,4 +11,5 @@ __pycache__/
 .vscode/
 *.swp
 
-grading-pace-tracker-design.md
+# Design documents are kept locally, not in the repo
+grading-pace-tracker-design*.md

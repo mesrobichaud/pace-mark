@@ -8,7 +8,7 @@ Layout under the data directory:
       <assignment_id>/              assignment_id = YYYY-MM-DD_<slug>
         <assignment_id>_events.csv  canonical append-only event log
         <assignment_id>_reports.csv derived, rewritten after every event
-        <assignment_id>_breaks.csv  derived, rewritten after every event
+        <assignment_id>_breaks.csv  derived, rewritten after every event (breaks and overhead)
         <assignment_id>_summary.md  generated on completion (and on demand)
         <assignment_id>_summary.html
 """
@@ -31,11 +31,11 @@ from .timeutil import iso_to_s, local_date, ms_to_iso, now_ms, s_to_iso
 EVENT_COLUMNS = ["event_id", "assignment_id", "session_id", "timestamp", "event_type", "payload"]
 REPORT_COLUMNS = ["assignment_id", "session_id", "report_index", "label", "start_ts", "finish_ts",
                   "active_s", "break_s_within", "target_s", "deviation_s", "deviation_pct", "excluded"]
-BREAK_COLUMNS = ["assignment_id", "session_id", "break_index", "start_ts", "end_ts", "duration_s",
+BREAK_COLUMNS = ["assignment_id", "session_id", "break_index", "kind", "start_ts", "end_ts", "duration_s",
                  "during_report_index", "reason", "note"]
 ASSIGNMENT_COLUMNS = ["assignment_id", "name", "course", "created_ts", "completed_ts", "n_total",
                       "n_graded", "n_excluded", "target_s", "sessions", "wall_s", "active_s", "break_s",
-                      "mean_report_s", "mean_deviation_s", "mean_deviation_pct", "mad_s", "on_target_rate"]
+                      "overhead_s", "mean_report_s", "mean_deviation_s", "mean_deviation_pct", "mad_s", "on_target_rate"]
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "active_assignment_id": None,
@@ -120,6 +120,7 @@ def assignment_row(a: Assignment) -> Dict[str, Any]:
         "target_s": a.target_s, "sessions": len(a.sessions),
         "wall_s": iround(a.wall_total(a.last_ts)), "active_s": iround(a.active_total(a.last_ts or 0)),
         "break_s": iround(a.break_total(a.last_ts)),
+        "overhead_s": iround(a.overhead_total(a.last_ts)),
         "mean_report_s": round(sum(inc) / len(inc), 2) if inc else None,
         "mean_deviation_s": None if d["mean_dev_s"] is None else round(d["mean_dev_s"], 2),
         "mean_deviation_pct": None if d["mean_dev_pct"] is None else round(d["mean_dev_pct"], 2),
@@ -199,6 +200,9 @@ class Store:
             if a.is_completed and aid != exclude_id:
                 out.extend(a.reports)
         return out
+
+    def history_assignments(self, exclude_id: Optional[str] = None) -> List[Assignment]:
+        return [a for aid, a in self.assignments.items() if a.is_completed and aid != exclude_id]
 
     def index_rows(self) -> List[Dict[str, Any]]:
         rows = [assignment_row(a) for a in self.assignments.values()]
@@ -286,14 +290,16 @@ class Store:
 
     def _write_derived(self, a: Assignment) -> None:
         _atomic_write(self.path(a.id, "reports"), _csv_text(REPORT_COLUMNS, [r.to_dict() for r in a.reports]))
-        _atomic_write(self.path(a.id, "breaks"), _csv_text(BREAK_COLUMNS, [b.to_dict(a.id) for b in a.breaks]))
+        segments = sorted(a.breaks + a.overhead, key=lambda b: b.start_ts)
+        _atomic_write(self.path(a.id, "breaks"), _csv_text(BREAK_COLUMNS, [b.to_dict(a.id) for b in segments]))
         _atomic_write(self.index_path, _csv_text(ASSIGNMENT_COLUMNS, self.index_rows()))
 
     def write_summary(self, aid: str) -> Tuple[Path, Path]:
         from . import summary  # local import: summary depends on engine only
         with self.lock:
             a = self.assignments[aid]
-            md, html = summary.generate(a, self.history_reports(exclude_id=aid))
+            md, html = summary.generate(a, self.history_reports(exclude_id=aid),
+                                        self.history_assignments(exclude_id=aid))
             p_md, p_html = self.path(aid, "summary_md"), self.path(aid, "summary_html")
             _atomic_write(p_md, md)
             _atomic_write(p_html, html)

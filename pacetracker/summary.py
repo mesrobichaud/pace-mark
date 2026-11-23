@@ -25,9 +25,10 @@ MINUS = "−"
 Block = Tuple[Any, ...]
 
 
-def generate(a: Assignment, history: List[Report]) -> Tuple[str, str]:
+def generate(a: Assignment, history: List[Report],
+             history_assignments: Optional[List[Assignment]] = None) -> Tuple[str, str]:
     """Return (markdown, html) for the assignment summary document."""
-    st = engine.summary_stats(a, history)
+    st = engine.summary_stats(a, history, history_assignments)
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z").strip()
     header = _header(st, generated)
     blocks = _blocks(st)
@@ -57,6 +58,10 @@ def _rate(x: Optional[float]) -> str:
 
 def _num(x: Any) -> str:
     return DASH if x is None or x == "" else str(x)
+
+
+def _reason(r: str) -> str:
+    return r[:1].upper() + r[1:] if r else "(none)"
 
 
 def _balance(x: Optional[float]) -> str:
@@ -112,6 +117,7 @@ def _header(st: Dict[str, Any], generated: str) -> Dict[str, Any]:
 def _blocks(st: Dict[str, Any]) -> List[Block]:
     b: List[Block] = []
     d, dv, hv, brk = st["durations"], st["deviation"], st["historical_deviation"], st["breaks"]
+    oh = st["overhead"]
 
     # ---- 2. Workload
     b.append(("h2", "Workload"))
@@ -136,7 +142,9 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
     gap = st["budget_minus_active_s"]
     b.append(("kv", [
         ("Wall-clock", _dur(st["wall_s"])),
-        ("Active", _dur(st["active_s"])),
+        ("On task (active + overhead)", _dur(st["on_task_s"])),
+        ("Active (report time)", _dur(st["active_s"])),
+        ("Overhead", _dur(st["overhead_s"])),
         ("Breaks", _dur(st["break_s"])),
         ("Budget (N·T)", _dur(st["budget_s"])),
         ("Budget − active", _sdur(gap) + (" (under budget)" if gap >= 0 else " (over budget)")),
@@ -145,6 +153,9 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
     if st["target_changes"]:
         b.append(("p", "Budget uses each finished report's own target plus the remaining reports "
                        "at the current target."))
+    if st["overhead_s"]:
+        b.append(("p", "Budget, balance and all report statistics cover report time only; "
+                       "overhead is counted in on-task time."))
 
     # ---- 4. Report durations
     b.append(("h2", "Report duration statistics"))
@@ -223,21 +234,52 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
     else:
         b.append(("p", "No breaks recorded."))
 
-    # ---- 7. Sessions
+    # ---- 7. Overhead
+    b.append(("h2", "Overhead"))
+    if oh["count"]:
+        hist = oh["historical"]
+        kv = [
+            ("Count", _num(oh["count"])),
+            ("Total", _dur(oh["total_s"])),
+            ("Mean", _dur(oh["mean_s"])),
+            ("Longest", _dur(oh["longest_s"])),
+            ("Overhead / on-task", _rate(oh["ratio_to_on_task"])),
+        ]
+        if hist["assignments"]:
+            n = hist["assignments"]
+            kv.append((f"Historical overhead / on-task ({n} assignment{'s' if n != 1 else ''} with overhead)",
+                       _rate(hist["ratio"])))
+        b.append(("kv", kv))
+        b.append(("table", ["Reason", "Count", "Total"],
+                  [[_reason(r["reason"]), _num(r["count"]), _dur(r["total_s"])] for r in oh["by_reason"]],
+                  "lrr"))
+        rows = []
+        for r in st["overhead_rows"]:
+            s, e = _dt_pair(r["start_ts"], r["end_ts"])
+            k = r["during_report_index"]
+            rows.append([_num(r["break_index"]), _num(r["session_id"]), s, e, _dur(r["duration_s"]),
+                         f"after #{k - 1}" if k > st["n_total"] else _num(k), r["reason"] or DASH, r["note"] or DASH])
+        b.append(("table", ["#", "Session", "Start", "End", "Duration", "During report #", "Reason", "Note"],
+                  rows, "rrttrrll"))
+    else:
+        b.append(("p", "No overhead recorded."))
+
+    # ---- 8. Sessions
     b.append(("h2", "Sessions"))
     if st["sessions"]:
-        b.append(("table", ["Session", "Date", "Reports graded", "Mean report time", "Break time", "Wall time"],
+        b.append(("table", ["Session", "Date", "Reports graded", "Mean report time", "Overhead", "Break time",
+                            "Wall time"],
                   [[_num(s["session_id"]), s["date"], _num(s["reports"]), _dur(s["mean_report_s"]),
-                    _dur(s["break_s"]), _dur(s["wall_s"]) if s["end_ts"] else "in progress"]
-                   for s in st["sessions"]], "rlrrrr"))
+                    _dur(s["overhead_s"]), _dur(s["break_s"]), _dur(s["wall_s"]) if s["end_ts"] else "in progress"]
+                   for s in st["sessions"]], "rlrrrrr"))
     else:
         b.append(("p", "No sessions recorded."))
 
-    # ---- 8. Charts
+    # ---- 9. Charts
     b.append(("h2", "Charts"))
     b.append(("charts",))
 
-    # ---- 9. Appendix
+    # ---- 10. Appendix
     b.append(("h2", "Appendix: all reports"))
     if st["report_rows"]:
         rows = []

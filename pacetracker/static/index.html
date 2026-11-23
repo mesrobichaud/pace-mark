@@ -101,6 +101,7 @@
     <div class="current-head">
       <span class="current-title" id="cur-title">CURRENT REPORT</span>
       <span class="state-badge" id="cur-badge"></span>
+      <button type="button" class="head-btn" id="btn-overhead" title="O: marking work that is not on one report (calibration, cross-checks, …)" hidden>+ Overhead</button>
     </div>
     <div class="timer" id="cur-timer" aria-live="off">00:00</div>
     <div class="progress" aria-hidden="true"><div class="progress-fill" id="cur-progress"></div><div class="progress-warn" id="cur-warn-mark"></div></div>
@@ -118,6 +119,21 @@
         <button type="button" class="chip" data-reason="other">Other</button>
       </div>
       <input type="text" id="break-note" class="input" maxlength="200" placeholder="Note (optional)">
+    </div>
+
+    <div class="break-panel overhead-panel" id="overhead-panel" hidden>
+      <div class="break-timer-row">
+        <span class="break-label">Overhead</span>
+        <span class="break-timer" id="overhead-timer">00:00</span>
+      </div>
+      <div class="chip-row" id="overhead-reasons" role="group" aria-label="Overhead reason">
+        <button type="button" class="chip" data-reason="calibration">Calibration</button>
+        <button type="button" class="chip" data-reason="cross-check">Cross-check</button>
+        <button type="button" class="chip" data-reason="rubric">Rubric</button>
+        <button type="button" class="chip" data-reason="feedback">Feedback</button>
+        <button type="button" class="chip" data-reason="other">Other</button>
+      </div>
+      <input type="text" id="overhead-note" class="input" maxlength="200" placeholder="Note (optional)">
     </div>
 
     <div class="label-row" id="label-row">
@@ -162,7 +178,9 @@
       <div class="row-k">Elapsed</div>
       <div class="row-cells">
         <div class="cell"><span class="cell-k">Wall</span><span class="cell-v" id="e-wall"></span><span class="cell-n">all sessions</span></div>
-        <div class="cell"><span class="cell-k">Active</span><span class="cell-v" id="e-active"></span><span class="cell-n">excluding breaks</span></div>
+        <div class="cell"><span class="cell-k">On task</span><span class="cell-v" id="e-ontask"></span><span class="cell-n">reports + overhead</span></div>
+        <div class="cell"><span class="cell-k">Active</span><span class="cell-v" id="e-active"></span><span class="cell-n">report time only</span></div>
+        <div class="cell"><span class="cell-k">Overhead</span><span class="cell-v" id="e-overhead"></span><span class="cell-n" id="e-overhead-n"></span></div>
         <div class="cell"><span class="cell-k">Breaks</span><span class="cell-v" id="e-breaks"></span><span class="cell-n" id="e-breaks-n"></span></div>
         <div class="cell"><span class="cell-k">This session</span><span class="cell-v" id="e-session"></span><span class="cell-n" id="e-session-n"></span></div>
       </div>
@@ -186,10 +204,10 @@
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>Break log</h2></div>
+      <div class="card-head"><h2>Breaks &amp; overhead</h2></div>
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>#</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th></tr></thead>
+          <thead><tr><th>Type</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th></tr></thead>
           <tbody id="breaks-body"></tbody>
         </table>
       </div>
@@ -208,6 +226,7 @@
   <div class="legend" aria-label="Keyboard shortcuts">
     <span><kbd>Space</kbd>/<kbd>Enter</kbd> finish (start session when idle)</span>
     <span><kbd>B</kbd> pause / resume</span>
+    <span><kbd>O</kbd> overhead / end overhead</span>
     <span><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Z</kbd> undo</span>
     <span><kbd>X</kbd> exclude last</span>
     <span><kbd>L</kbd> label field</span>

@@ -5,7 +5,7 @@ API (all POST bodies are JSON; every success returns the full state unless noted
   GET  /api/state                         -> state
   GET  /api/assignment?assignment_id=ID   -> {"snapshot": ...} for any assignment (read-only view)
   GET  /api/file?assignment_id=ID&table=T[&download=1]
-           T in events|reports|breaks|summary_md|summary_html ; or table=assignments (no id)
+           T in events|reports|breaks (incl. overhead)|summary_md|summary_html ; or table=assignments (no id)
   POST /api/assignments {name, course, n_total, target_s, ts_ms}
   POST /api/activate    {assignment_id | null}
   POST /api/event       {assignment_id, event_type, payload, ts_ms, uid}
