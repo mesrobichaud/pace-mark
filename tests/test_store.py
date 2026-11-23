@@ -97,6 +97,20 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(rows[1]["excluded"], "true")
         self.assertEqual(rows[0]["label"], "1")
 
+    def test_breaks_csv_holds_breaks_and_overhead(self):
+        aid = self.make()
+        self.ev(aid, engine.SESSION_START, 0)
+        self.ev(aid, engine.OVERHEAD_START, 100)
+        self.ev(aid, engine.OVERHEAD_END, 400, reason="calibration")
+        self.ev(aid, engine.BREAK_START, 500)
+        self.ev(aid, engine.BREAK_END, 560, reason="personal")
+        rows = read_csv(self.dir / aid / f"{aid}_breaks.csv")
+        self.assertEqual([(r["kind"], r["break_index"], r["duration_s"], r["reason"]) for r in rows],
+                         [("overhead", "1", "300", "calibration"), ("break", "1", "60", "personal")])
+        idx = {r["assignment_id"]: r for r in read_csv(self.dir / "assignments.csv")}[aid]
+        self.assertEqual(idx["overhead_s"], "300")
+        self.assertEqual(idx["break_s"], "60")
+
     def test_events_csv_format(self):
         aid = self.make()
         self.run_ac1(aid)

@@ -5,7 +5,7 @@ countdown timer, it never resets or expires. It keeps a continuous record of how
 your running balance (ahead of or behind target), break time, and the remaining workload,
 across as many sittings and days as an assignment takes.
 
-The specification is in [grading-pace-tracker-design.md](grading-pace-tracker-design.md).
+The original v0.1 design brief (`grading-pace-tracker-design.md`) is kept outside the repo; the "design doc §" references in the code and tests point to it. Features added since then are tracked in GitHub issues.
 
 ## Run
 
@@ -26,20 +26,25 @@ because every event is written to disk as it happens.
    label (student ID) first; press `L` to jump to the label field, then Enter.
 4. **Pause** (`B`) for breaks. Pick a reason (personal, interruption, meal, other) and an
    optional note while paused. Finish is disabled during a break.
-5. **End session** at the end of a sitting. The report in progress keeps its time, and the gap
+5. **Overhead** (`O`, or *+ Overhead* in the current-report header) for marking work that isn't
+   on one report: calibration, cross-checks, rubric questions, class-wide feedback. The report
+   clock freezes and an overhead clock runs; press `O` or *End overhead* to go back. Overhead
+   counts toward **on-task** time only. Budget, balance, ETA and Performance stay report-only.
+6. **End session** at the end of a sitting. The report in progress keeps its time, and the gap
    until the next *Start session* counts as neither active nor break time.
-6. **Complete assignment** writes the final CSVs and a summary (Markdown plus printable HTML with charts).
+7. **Complete assignment** writes the final CSVs and a summary (Markdown plus printable HTML with charts).
 
 | Key | Action |
 |---|---|
 | Space / Enter | Finish report |
 | B | Pause / resume |
+| O | Start / end overhead |
 | Ctrl+Z (⌘Z) | Undo last finish (unlimited) |
 | X | Toggle exclude on the last report |
 | L | Focus label field (Esc to leave) |
 
 If the page was closed (or the laptop slept) during a session, you're asked on return how the
-gap should count: active time on the current report, a break, or the session ending at the last event.
+gap should count: active time on the current report, overhead, a break, or the session ending at the last event.
 
 ## Data
 
@@ -53,7 +58,7 @@ data/
   2026-11-21_bme-550-lab-3/
     2026-11-21_bme-550-lab-3_events.csv   canonical append-only event log
     2026-11-21_bme-550-lab-3_reports.csv  derived
-    2026-11-21_bme-550-lab-3_breaks.csv   derived
+    2026-11-21_bme-550-lab-3_breaks.csv   derived (breaks and overhead, `kind` column)
     2026-11-21_bme-550-lab-3_summary.md / .html
 ```
 

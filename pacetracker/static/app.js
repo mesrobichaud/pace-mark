@@ -15,6 +15,7 @@
   const LS_STATE = 'gpt.state';
   const LS_LABEL = 'gpt.labelDraft';
   const LS_BREAK = 'gpt.breakDraft';
+  const LS_OVERHEAD = 'gpt.overheadDraft';
   const MINUS = '−';
   const SLEEP_JUMP_MS = 5 * 60 * 1000;
   const HEARTBEAT_MS = 5000;
@@ -156,8 +157,11 @@
     const wall = a.closed.wall_s + (a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : 0);
     const breakCur = a.open_break ? Math.max(0, (t - a.open_break.start_ms) / 1000) : 0;
     const brk = a.closed.break_s + breakCur;
+    const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
+    const ovh = a.closed.overhead_s + ohCur;
     // Time after the last report when r = 0 belongs to no report; it is not counted (matches summary).
     const active = a.closed.active_finished_s + (a.in_progress ? tcur : 0);
+    const onTask = active + ovh;
     const over = Math.max(0, tcur - a.target_s);
     const balance = a.balance_completed_s - (a.in_progress ? over : 0);
     const budgetLeft = a.budget_total_s - active;
@@ -165,7 +169,11 @@
     const projLeft = Math.max(0, remaining * a.pace_s - (a.in_progress ? tcur : 0));
     const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
-    return { tcur, wall, brk, breakCur, active, over, balance, budgetLeft, projLeft, eta: t + projLeft * 1000, sessWall, sessBreak };
+    const sessOverhead = a.stats.session_overhead_s + ohCur;
+    return {
+      tcur, wall, brk, breakCur, ohCur, ovh, active, onTask, over, balance, budgetLeft, projLeft,
+      eta: t + projLeft * 1000, sessWall, sessBreak, sessOverhead,
+    };
   }
 
   // ------------------------------------------------------------------ optimistic updates
@@ -196,9 +204,24 @@
       }
       a.open_break = null;
     };
+    const closeOverhead = () => {
+      const oo = a.open_overhead;
+      const d = Math.max(0, (t - oo.start_ms) / 1000);
+      a.closed.overhead_s += d;
+      a.stats.session_overhead_s += d;
+      const row = a.overhead[a.overhead.length - 1];
+      if (row) {
+        row.end_ts = isoLocal(t);
+        row.duration_s = iround(d);
+        if (p.reason) row.reason = p.reason;
+        if (p.note) row.note = p.note;
+      }
+      a.open_overhead = null;
+    };
     const endSession = () => {
       if (a.status === 'running') a.current.active_s_at_mark = tcurAt();
       if (a.status === 'break') closeBreak();
+      if (a.status === 'overhead') closeOverhead();
       const w = Math.max(0, (t - a.open_session.start_ms) / 1000);
       a.closed.wall_s += w;
       a.stats.session_wall_closed_s = w;
@@ -215,6 +238,7 @@
         a.sessions.push({ id: a.sessions.length + 1, start_ts: isoLocal(t), end_ts: '', wall_s: null });
         a.stats.session_id = a.open_session.id;
         a.stats.session_break_s = 0;
+        a.stats.session_overhead_s = 0;
         a.stats.session = { count: 0, mean_dev_s: null, mad_s: null, mean_dev_pct: null, on_target_rate: null };
         a.current.started = true;
         a.current.mark_ms = t;
@@ -232,9 +256,27 @@
         a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.break_count += 1;
         a.breaks.push({ break_index: idx, session_id: a.open_session ? a.open_session.id : 0, start_ts: isoLocal(t),
-          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '' });
+          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break' });
         break;
       }
+      case 'OVERHEAD_START': {
+        if (a.status !== 'running') return;
+        a.current.active_s_at_mark = tcurAt();
+        a.current.mark_ms = null;
+        a.status = 'overhead';
+        const idx = a.overhead.length + 1;
+        a.open_overhead = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
+        a.closed.overhead_count += 1;
+        a.overhead.push({ break_index: idx, session_id: a.open_session ? a.open_session.id : 0, start_ts: isoLocal(t),
+          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'overhead' });
+        break;
+      }
+      case 'OVERHEAD_END':
+        if (a.status !== 'overhead' || !a.open_overhead) return;
+        closeOverhead();
+        a.current.mark_ms = t;
+        a.status = 'running';
+        break;
       case 'BREAK_END':
         if (a.status !== 'break' || !a.open_break) return;
         closeBreak();
@@ -310,8 +352,19 @@
     a.last_event = { event_id: null, event_type: ev.event_type, timestamp: isoLocal(t), ts_ms: t };
   }
 
+  /** Fill fields that a snapshot cached by an older version lacks. */
+  function normalize(a) {
+    if (!a) return a;
+    if (!a.overhead) a.overhead = [];
+    if (a.open_overhead === undefined) a.open_overhead = null;
+    if (a.closed.overhead_s == null) a.closed.overhead_s = 0;
+    if (a.closed.overhead_count == null) a.closed.overhead_count = 0;
+    if (a.stats.session_overhead_s == null) a.stats.session_overhead_s = 0;
+    return a;
+  }
+
   function recomputeView() {
-    view = server && server.active ? clone(server.active) : null;
+    view = server && server.active ? normalize(clone(server.active)) : null;
     for (const ev of queue) applyOptimistic(view, ev);
     if (!view && screen === 'tracker') screen = 'list';
     render();
@@ -471,6 +524,7 @@
     const a = view;
     if (!canFinish(a)) {
       if (a && a.status === 'break') toast('Finish is disabled during a break. Resume first (B).');
+      if (a && a.status === 'overhead') toast('Finish is disabled during overhead. End it first (O).');
       return;
     }
     const t = Date.now();
@@ -488,6 +542,10 @@
   function doPauseToggle() {
     const a = view;
     if (!a) return;
+    if (a.status === 'overhead') {
+      toast('End overhead before taking a break (O).');
+      return;
+    }
     if (a.status === 'running') {
       lsSet(LS_BREAK, null);
       sendEvent('BREAK_START');
@@ -498,6 +556,23 @@
       if (d.note) payload.note = d.note;
       sendEvent('BREAK_END', payload);
       lsSet(LS_BREAK, null);
+    }
+  }
+  function doOverheadToggle() {
+    const a = view;
+    if (!a) return;
+    if (a.status === 'running') {
+      lsSet(LS_OVERHEAD, null);
+      sendEvent('OVERHEAD_START');
+    } else if (a.status === 'overhead') {
+      const d = overheadDraft();
+      const payload = {};
+      if (d.reason) payload.reason = d.reason;
+      if (d.note) payload.note = d.note;
+      sendEvent('OVERHEAD_END', payload);
+      lsSet(LS_OVERHEAD, null);
+    } else if (a.status === 'break') {
+      toast('Resume from the break before starting overhead (B).');
     }
   }
   function doUndo() {
@@ -523,19 +598,26 @@
     }
   }
 
-  // ------------------------------------------------------------------ break draft (reason chosen during break)
-  function breakKey() {
-    return view && view.open_break ? `${view.id}:${view.open_break.index}` : '';
+  // ------------------------------------------------------------------ break / overhead drafts (reason chosen while open)
+  const SEG = {
+    break: { ls: LS_BREAK, open: 'open_break' },
+    overhead: { ls: LS_OVERHEAD, open: 'open_overhead' },
+  };
+  function segKey(kind) {
+    const o = view && view[SEG[kind].open];
+    return o ? `${view.id}:${o.index}` : '';
   }
-  function breakDraft() {
-    const d = lsGet(LS_BREAK, null);
-    if (d && d.key === breakKey()) return d;
-    const ob = view && view.open_break;
-    return { key: breakKey(), reason: (ob && ob.reason) || '', note: (ob && ob.note) || '' };
+  function segDraft(kind) {
+    const d = lsGet(SEG[kind].ls, null);
+    if (d && d.key === segKey(kind)) return d;
+    const o = view && view[SEG[kind].open];
+    return { key: segKey(kind), reason: (o && o.reason) || '', note: (o && o.note) || '' };
   }
-  function setBreakDraft(patch) {
-    lsSet(LS_BREAK, Object.assign(breakDraft(), patch, { key: breakKey() }));
+  function setSegDraft(kind, patch) {
+    lsSet(SEG[kind].ls, Object.assign(segDraft(kind), patch, { key: segKey(kind) }));
   }
+  const breakDraft = () => segDraft('break');
+  const overheadDraft = () => segDraft('overhead');
 
   // ------------------------------------------------------------------ gap recovery (FR-18)
   function writeHeartbeat() {
@@ -563,22 +645,37 @@
     const dur = hms((now() - info.startMs) / 1000, true);
     const at = clockWithDay(info.startMs);
     const k = a.current.index;
-    const onBreak = a.status === 'break';
+    const st = a.status;
     const lead = info.kind === 'sleep'
       ? `The computer appears to have slept, or the page was suspended, for <strong>${dur}</strong> (since ${at}).`
       : `The tracker was closed for <strong>${dur}</strong> (since the last event at ${at}).`;
-    $('gap-text').innerHTML = `${lead} ${onBreak ? 'You were on a break.' : `Report #${k} was being timed.`} How should this gap be counted?`;
-    const opts = onBreak
-      ? [
-        ['active', `I was grading again`, `End the break at ${at}; count the rest as active time on report #${k}`],
-        ['break', `Still on break`, 'Keep counting it as break time'],
-        ['session_end', `I stopped`, `End the session at ${at}; the gap is not counted`],
-      ]
-      : [
-        ['active', `I was grading`, `Count it as active time on report #${k}`],
-        ['break', `I was away`, 'Record it as a break; report time stays frozen'],
-        ['session_end', `I stopped`, `End the session at ${at}; the gap is not counted`],
+    const where = st === 'break' ? 'You were on a break.'
+      : st === 'overhead' ? 'You were doing overhead work.' : `Report #${k} was being timed.`;
+    $('gap-text').innerHTML = `${lead} ${where} How should this gap be counted?`;
+    const stopped = ['session_end', 'I stopped', `End the session at ${at}; the gap is not counted`];
+    let opts;
+    if (st === 'break') {
+      opts = [
+        ['active', 'I was grading again', `End the break at ${at}; count the rest as active time on report #${k}`],
+        ['overhead', 'I was doing overhead work', `End the break at ${at}; record the rest as overhead`],
+        ['break', 'Still on break', 'Keep counting it as break time'],
+        stopped,
       ];
+    } else if (st === 'overhead') {
+      opts = [
+        ['overhead', 'Still on overhead', 'Keep counting it as overhead'],
+        ['active', 'I was grading a report', `End overhead at ${at}; count the rest as active time on report #${k}`],
+        ['break', 'I was away', `End overhead at ${at}; record a break; overhead resumes now`],
+        stopped,
+      ];
+    } else {
+      opts = [
+        ['active', 'I was grading', `Count it as active time on report #${k}`],
+        ['overhead', 'Overhead work', 'Record it as overhead; report time stays frozen'],
+        ['break', 'I was away', 'Record it as a break; report time stays frozen'],
+        stopped,
+      ];
+    }
     $('gap-options').innerHTML = opts.map(([cls, title, sub], i) =>
       `<button type="button" class="btn${i === 0 ? ' btn-primary' : ''}" data-gap="${cls}">${esc(title)}<small>${esc(sub)}</small></button>`).join('');
     if (!dlg.open) dlg.showModal();
@@ -691,7 +788,11 @@
     const open = rows.filter((r) => r.status !== 'completed');
     const done = rows.filter((r) => r.status === 'completed');
     const activeId = s.settings.active_assignment_id;
-    const statusPill = { running: ['In session', 'pill-running'], break: ['On break', 'pill-break'], idle: ['Not timing', ''] };
+    const statusPill = {
+      running: ['In session', 'pill-running'], break: ['On break', 'pill-break'],
+      overhead: ['Overhead', 'pill-overhead'], idle: ['Not timing', ''],
+    };
+    const ovhMeta = (r) => (r.overhead_s ? ` · overhead ${hms(r.overhead_s)}` : '');
 
     $('list-open').innerHTML = open.length ? open.map((r) => {
       const [txt, cls] = statusPill[r.status] || [r.status, ''];
@@ -699,7 +800,7 @@
       return `<div class="assign-row">
         <div class="a-main">
           <div class="a-name">${esc(r.name)} <span class="pill ${cls}">${esc(txt)}</span></div>
-          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} / ${r.n_total} graded · target ${hms(r.target_s)} · active ${hms(r.active_s)} · created ${esc(dateOf(r.created_ts))}</div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} / ${r.n_total} graded · target ${hms(r.target_s)} · active ${hms(r.active_s)}${ovhMeta(r)} · created ${esc(dateOf(r.created_ts))}</div>
         </div>
         <div class="a-links">
           <button type="button" class="btn ${isActive ? '' : 'btn-primary'}" data-activate="${esc(r.assignment_id)}">${isActive ? 'Open' : 'Resume'}</button>
@@ -715,7 +816,7 @@
       return `<div class="assign-row">
         <div class="a-main">
           <div class="a-name">${esc(r.name)}</div>
-          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded${r.n_excluded ? ` (${r.n_excluded} excluded)` : ''} · active ${hms(r.active_s)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded${r.n_excluded ? ` (${r.n_excluded} excluded)` : ''} · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
           ${sumErr[id] ? `<div class="a-meta neg">Summary failed: ${esc(sumErr[id])}</div>` : ''}
         </div>
         <div class="a-links">
@@ -743,22 +844,26 @@
     $('summary-error').textContent = se ? `Summary could not be generated: ${se}` : '';
 
     show('done-banner', !completed && a.remaining <= 0);
-    show('actions-running', st === 'running' || st === 'break');
+    show('actions-running', st === 'running' || st === 'break' || st === 'overhead');
     show('actions-idle', st === 'idle');
     show('label-row', st === 'running' || st === 'idle');
     show('break-panel', st === 'break');
+    show('overhead-panel', st === 'overhead');
+    show('btn-overhead', st === 'running');
     show('completed-panel', completed);
     show('cur-timer', !completed);
     show('cur-sub', !completed);
     document.querySelector('.progress').hidden = completed;
 
     $('btn-finish').disabled = !canFinish(a);
-    $('btn-finish').title = st === 'break' ? 'Disabled during a break' : a.remaining <= 0 ? 'All reports graded' : 'Space / Enter';
+    $('btn-finish').title = st === 'break' ? 'Disabled during a break'
+      : st === 'overhead' ? 'Disabled during overhead' : a.remaining <= 0 ? 'All reports graded' : 'Space / Enter';
     const pause = $('btn-pause');
-    pause.textContent = st === 'break' ? 'RESUME' : 'PAUSE';
+    pause.textContent = st === 'break' ? 'RESUME' : st === 'overhead' ? 'END OVERHEAD' : 'PAUSE';
     pause.classList.toggle('is-resume', st === 'break');
-    pause.disabled = !(st === 'running' || st === 'break');
-    pause.title = 'B';
+    pause.classList.toggle('is-end-overhead', st === 'overhead');
+    pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
+    pause.title = st === 'overhead' ? 'O' : 'B';
     $('btn-start').disabled = st !== 'idle';
     $('btn-undo').disabled = completed || !a.reports.length;
     $('btn-exclude').disabled = completed || !a.reports.length;
@@ -773,6 +878,14 @@
         b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
       });
       const note = $('break-note');
+      if (document.activeElement !== note) note.value = d.note || '';
+    }
+    if (st === 'overhead') {
+      const d = overheadDraft();
+      document.querySelectorAll('#overhead-reasons .chip').forEach((b) => {
+        b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
+      });
+      const note = $('overhead-note');
       if (document.activeElement !== note) note.value = d.note || '';
     }
     if (st === 'idle') {
@@ -796,6 +909,8 @@
     $('completed-panel').innerHTML = `
       <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded${a.excluded ? ` (${a.excluded} excluded)` : ''} ·
         active <strong>${hms(a.closed.active_finished_s)}</strong> ·
+        ${a.closed.overhead_s ? `overhead <strong>${hms(a.closed.overhead_s)}</strong> ·
+        on task <strong>${hms(a.closed.active_finished_s + a.closed.overhead_s)}</strong> ·` : ''}
         final balance <strong class="${a.balance_completed_s >= 0 ? 'pos' : 'neg'}">${hmsSigned(a.balance_completed_s)}</strong>
         ${dev.count ? ` · mean deviation <strong>${hmsSigned(dev.mean_dev_s)}</strong> (${pctSigned(dev.mean_dev_pct)})` : ''}</div>
       <div class="row-wrap">
@@ -851,21 +966,26 @@
   }
 
   function renderBreaks(a) {
-    const rows = a.breaks.slice(-5).reverse();
+    const rows = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
+      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts))
+      .slice(-5).reverse();
     const body = $('breaks-body');
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty">No breaks yet</td></tr>';
+      body.innerHTML = '<tr><td colspan="5" class="empty">No breaks or overhead yet</td></tr>';
       return;
     }
     body.innerHTML = rows.map((b) => {
       const open = b.end_ts === '' || b.end_ts == null;
       const reason = [cap(b.reason), b.note].filter(Boolean).join(': ');
       const start = Date.parse(b.start_ts);
+      const k = b.during_report_index;
+      const report = k > a.n_total ? `after #${k - 1}` : `#${k}`;
+      const ovh = b.kind === 'overhead';
       return `<tr>
-        <td>${b.break_index}</td>
-        <td>#${b.during_report_index}</td>
+        <td><span class="kind kind-${ovh ? 'overhead' : 'break'}">${ovh ? 'Overhead' : 'Break'}</span></td>
+        <td>${report}</td>
         <td>${Number.isFinite(start) ? esc(clockWithDay(start)) : ''}</td>
-        <td class="num"${open ? ' id="open-break-dur"' : ''}>${open ? '' : hms(b.duration_s)}</td>
+        <td class="num"${open ? ` id="open-${ovh ? 'overhead' : 'break'}-dur"` : ''}>${open ? '' : hms(b.duration_s)}</td>
         <td>${open ? '<span class="muted">ongoing</span>' : (esc(reason) || '<span class="muted">—</span>')}</td>
       </tr>`;
     }).join('');
@@ -931,6 +1051,7 @@
     let state;
     if (st === 'completed') state = 'completed';
     else if (st === 'break') state = 'break';
+    else if (st === 'overhead') state = 'overhead';
     else if (allDone) state = 'done';
     else if (st === 'idle') state = 'idle';
     else if (L.tcur >= overAt) state = 'over';
@@ -945,7 +1066,8 @@
         : `CURRENT REPORT #${a.current.index}${label}`;
     setVal('cur-title', title);
     const badge = {
-      completed: `Completed ${dateOf(a.completed_ts)}`, break: 'On break', done: 'Nothing to grade', idle: 'Not timing',
+      completed: `Completed ${dateOf(a.completed_ts)}`, break: 'On break', overhead: 'Overhead',
+      done: 'Nothing to grade', idle: 'Not timing',
       over: 'Over target', warning: 'Approaching target', neutral: 'On pace',
     }[state];
     setVal('cur-badge', badge);
@@ -959,6 +1081,10 @@
     let sub = '';
     if (state === 'completed') sub = '';
     else if (state === 'break') sub = `Report #${a.current.index} paused at ${hms(L.tcur, true)} · Finish is disabled until you resume`;
+    else if (state === 'overhead') {
+      sub = allDone ? 'All reports graded · overhead is recorded separately'
+        : `Report #${a.current.index} on hold at ${hms(L.tcur, true)} · Finish is disabled until you end overhead`;
+    }
     else if (state === 'done') sub = 'No report in progress';
     else if (state === 'idle') {
       sub = a.current.active_s_at_mark > 0
@@ -968,6 +1094,7 @@
     else sub = `${hms(T - L.tcur, true)} left of ${hms(T)} target`;
     setVal('cur-sub', sub);
     if (st === 'break') setVal('break-timer', hms(L.breakCur, true));
+    if (st === 'overhead') setVal('overhead-timer', hms(L.ohCur, true));
 
     // --- headline numbers
     setVal('s-graded', `${a.graded} / ${a.n_total}`);
@@ -996,7 +1123,12 @@
     devCell('d-hist', a.stats.historical, true);
 
     setVal('e-wall', hms(L.wall, true));
+    setVal('e-ontask', hms(L.onTask, true));
     setVal('e-active', hms(L.active, true));
+    setVal('e-overhead', hms(L.ovh, true));
+    const oc = a.closed.overhead_count;
+    const share = L.onTask >= 1 && L.ovh > 0 ? ` · ${Math.round((100 * L.ovh) / L.onTask)} % of on task` : '';
+    setVal('e-overhead-n', `${oc} segment${oc === 1 ? '' : 's'}${share}`);
     setVal('e-breaks', hms(L.brk, true));
     const bc = a.closed.break_count;
     setVal('e-breaks-n', `${bc} break${bc === 1 ? '' : 's'}`);
@@ -1004,7 +1136,8 @@
       const sid = a.stats.session_id;
       const nrep = a.reports.filter((r) => r.session_id === sid).length;
       setVal('e-session', hms(L.sessWall, true));
-      setVal('e-session-n', `#${sid}${a.open_session ? '' : ' (ended)'} · ${nrep} report${nrep === 1 ? '' : 's'} · breaks ${hms(L.sessBreak, true)}`);
+      setVal('e-session-n', `#${sid}${a.open_session ? '' : ' (ended)'} · ${nrep} report${nrep === 1 ? '' : 's'} · breaks ${hms(L.sessBreak, true)}` +
+        (L.sessOverhead > 0 ? ` · overhead ${hms(L.sessOverhead, true)}` : ''));
     } else {
       setVal('e-session', '—');
       setVal('e-session-n', 'no session yet');
@@ -1012,10 +1145,13 @@
 
     const ob = $('open-break-dur');
     if (ob) ob.textContent = hms(L.breakCur, true);
+    const oo = $('open-overhead-dur');
+    if (oo) oo.textContent = hms(L.ohCur, true);
 
     // --- tab title
     document.title = st === 'completed' ? `${a.name}: completed`
       : st === 'break' ? `Break ${hms(L.breakCur, true)} · ${a.name}`
+        : st === 'overhead' ? `Overhead ${hms(L.ohCur, true)} · ${a.name}`
         : st === 'running' && !allDone ? `${hms(L.tcur, true)} · #${a.current.index} · ${a.name}`
           : a.name;
 
@@ -1235,7 +1371,7 @@
       } else if (e.key === 'Enter' && !e.isComposing && tgt.id === 'label-input') {
         e.preventDefault();
         if (!e.repeat) doFinish();
-      } else if (e.key === 'Enter' && tgt.id === 'break-note') {
+      } else if (e.key === 'Enter' && (tgt.id === 'break-note' || tgt.id === 'overhead-note')) {
         e.preventDefault();
         tgt.blur();
       }
@@ -1264,6 +1400,10 @@
       case 'b':
         e.preventDefault();
         if (!e.repeat) doPauseToggle();
+        break;
+      case 'o':
+        e.preventDefault();
+        if (!e.repeat) doOverheadToggle();
         break;
       case 'x':
         e.preventDefault();
@@ -1305,7 +1445,8 @@
     document.addEventListener('pointerdown', ensureAudio);
 
     $('btn-finish').addEventListener('click', doFinish);
-    $('btn-pause').addEventListener('click', doPauseToggle);
+    $('btn-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
+    $('btn-overhead').addEventListener('click', doOverheadToggle);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
     $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
@@ -1328,10 +1469,18 @@
       const b = e.target.closest('.chip');
       if (!b || !view || view.status !== 'break') return;
       const d = breakDraft();
-      setBreakDraft({ reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
+      setSegDraft('break', { reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
       renderTracker();
     });
-    $('break-note').addEventListener('input', (e) => setBreakDraft({ note: e.target.value }));
+    $('break-note').addEventListener('input', (e) => setSegDraft('break', { note: e.target.value }));
+    $('overhead-reasons').addEventListener('click', (e) => {
+      const b = e.target.closest('.chip');
+      if (!b || !view || view.status !== 'overhead') return;
+      const d = overheadDraft();
+      setSegDraft('overhead', { reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
+      renderTracker();
+    });
+    $('overhead-note').addEventListener('input', (e) => setSegDraft('overhead', { note: e.target.value }));
 
     // export popover
     const menu = $('export-menu');

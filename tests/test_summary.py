@@ -143,7 +143,7 @@ class TestNormalAssignment(SummaryTestBase):
 
     def test_sections_in_order(self) -> None:
         heads = ["## Workload", "## Time", "## Report duration statistics", "## Deviation statistics",
-                 "## Breaks", "## Sessions", "## Charts", "## Appendix: all reports"]
+                 "## Breaks", "## Overhead", "## Sessions", "## Charts", "## Appendix: all reports"]
         pos = [self.md.index(h) for h in heads]
         self.assertEqual(pos, sorted(pos))
         hpos = [self.html.index(f"<h2>{h[3:]}</h2>") for h in heads]
@@ -213,6 +213,41 @@ class TestNormalAssignment(SummaryTestBase):
         self.assertIn("@media print", self.html)
         self.assertNotIn("Not enough data", self.html)
         self.assertIn("in the HTML version", self.md)
+
+
+class TestOverhead(SummaryTestBase):
+    def test_overhead_section_and_on_task(self) -> None:
+        e = created(n=2, target=900)
+        e.add(engine.SESSION_START, 0)
+        e.add(engine.OVERHEAD_START, 60)
+        e.add(engine.OVERHEAD_END, 480, reason="calibration", note="first five")
+        e.add(engine.REPORT_FINISHED, 840)
+        e.add(engine.REPORT_FINISHED, 900)
+        e.add(engine.OVERHEAD_START, 5)
+        e.add(engine.OVERHEAD_END, 720, reason="feedback")
+        e.add(engine.ASSIGNMENT_COMPLETED, 1)
+        a = e.assignment()
+        old = created(aid="old", n=1, target=900, name="Old lab")
+        old.add(engine.SESSION_START, 0).add(engine.OVERHEAD_START, 100).add(engine.OVERHEAD_END, 100)
+        old.add(engine.REPORT_FINISHED, 800).add(engine.ASSIGNMENT_COMPLETED, 1)
+        md, doc = self.check_doc(a)
+        md, _ = summary.generate(a, [], [old.assignment()])
+        st = engine.summary_stats(a, [], [old.assignment()])
+        self.assertEqual(st["overhead_s"], 1200)
+        self.assertIn(f"**On task (active + overhead):** {fmt_hms(st['on_task_s'])}", md)
+        self.assertIn("**Overhead:** 20:00", md)
+        self.assertIn("| Calibration | 1 | 08:00 |", md)
+        self.assertIn("first five", md)
+        self.assertIn("**Historical overhead / on-task (1 assignment with overhead):** 10.0 %", md)  # 100 of 1000 s
+        plain = created(aid="plain", n=1, name="No overhead")
+        plain.add(engine.SESSION_START, 0).add(engine.REPORT_FINISHED, 900).add(engine.ASSIGNMENT_COMPLETED, 1)
+        md2, _ = summary.generate(a, [], [old.assignment(), plain.assignment()])  # no-overhead one is skipped
+        self.assertIn("(1 assignment with overhead):** 10.0 %", md2)
+        self.assertIn("| after #2 |", md)  # feedback written after the last report
+
+    def test_no_overhead(self) -> None:
+        md, _ = self.check_doc(normal_assignment())
+        self.assertIn("No overhead recorded.", md)
 
 
 class TestHistory(SummaryTestBase):

@@ -28,18 +28,22 @@ REPORT_LABELED = "REPORT_LABELED"
 BREAK_START = "BREAK_START"
 BREAK_END = "BREAK_END"
 GAP_CLASSIFIED = "GAP_CLASSIFIED"
+OVERHEAD_START = "OVERHEAD_START"
+OVERHEAD_END = "OVERHEAD_END"
 ASSIGNMENT_COMPLETED = "ASSIGNMENT_COMPLETED"
 
 EVENT_TYPES = (
     ASSIGNMENT_CREATED, PARAM_CHANGED, SESSION_START, SESSION_END, REPORT_FINISHED,
     REPORT_UNDONE, REPORT_EXCLUDED, REPORT_LABELED, BREAK_START, BREAK_END,
-    GAP_CLASSIFIED, ASSIGNMENT_COMPLETED,
+    GAP_CLASSIFIED, OVERHEAD_START, OVERHEAD_END, ASSIGNMENT_COMPLETED,
 )
 
 BREAK_REASONS = ("personal", "interruption", "meal", "other")
-GAP_CLASSES = ("active", "break", "session_end")
+OVERHEAD_REASONS = ("calibration", "cross-check", "rubric", "feedback", "other")
+GAP_CLASSES = ("active", "break", "overhead", "session_end")
 
-IDLE, RUNNING, ON_BREAK, COMPLETED = "idle", "running", "break", "completed"
+IDLE, RUNNING, ON_BREAK, ON_OVERHEAD, COMPLETED = "idle", "running", "break", "overhead", "completed"
+BREAK, OVERHEAD = "break", "overhead"  # Segment kinds
 
 # Tolerance for timestamp ordering (ISO strings carry millisecond precision).
 _EPS = 0.0015
@@ -104,6 +108,7 @@ class Report:
 
 @dataclass
 class Break:
+    """A paused segment of a session: a break (not counted), or overhead (marking work on no report)."""
     index: int
     session_id: int
     start_ts: float
@@ -112,6 +117,7 @@ class Break:
     reason: str = ""
     note: str = ""
     source: str = "user"  # "user" or "gap" (created by GAP_CLASSIFIED)
+    kind: str = BREAK
 
     def duration(self, now: Optional[float] = None) -> float:
         end = self.end_ts if self.end_ts is not None else now
@@ -122,6 +128,7 @@ class Break:
             "assignment_id": assignment_id,
             "session_id": self.session_id,
             "break_index": self.index,
+            "kind": self.kind,
             "start_ts": s_to_iso(self.start_ts),
             "end_ts": s_to_iso(self.end_ts),
             "duration_s": iround(self.duration()) if self.end_ts is not None else "",
@@ -175,6 +182,7 @@ class Assignment:
     status: str = IDLE
     reports: List[Report] = field(default_factory=list)
     breaks: List[Break] = field(default_factory=list)
+    overhead: List[Break] = field(default_factory=list)
     sessions: List[Session] = field(default_factory=list)
     param_changes: List[ParamChange] = field(default_factory=list)
     cur: Current = field(default_factory=lambda: Current(index=1))
@@ -217,6 +225,12 @@ class Assignment:
         return None
 
     @property
+    def open_overhead(self) -> Optional[Break]:
+        if self.overhead and self.overhead[-1].end_ts is None:
+            return self.overhead[-1]
+        return None
+
+    @property
     def current_session_id(self) -> int:
         """Open session id, else the most recent session id, else 0."""
         return self.sessions[-1].id if self.sessions else 0
@@ -250,6 +264,14 @@ class Assignment:
 
     def break_total(self, now: Optional[float] = None) -> float:
         return sum(b.duration(now) for b in self.breaks)
+
+    def overhead_total(self, now: Optional[float] = None) -> float:
+        """Marking work not attributed to any report. Not part of budget, balance, pace or ETA."""
+        return sum(o.duration(now) for o in self.overhead)
+
+    def on_task_total(self, now: float) -> float:
+        """Time actually spent on the assignment: report time plus overhead."""
+        return self.active_total(now) + self.overhead_total(now)
 
     def balance_completed(self) -> int:
         return sum(r.target_s - r.active_s for r in self.reports)
@@ -328,11 +350,27 @@ class Assignment:
         b.end_ts = end
         self.cur.break_s_within += end - b.start_ts
 
+    def _close_overhead(self, end: float) -> Break:
+        o = self.open_overhead
+        assert o is not None
+        o.end_ts = max(end, o.start_ts)
+        return o
+
+    def _segment(self, kind: str, start: float, end: Optional[float], reason: str = "", note: str = "",
+                 source: str = "user") -> Break:
+        segs = self.breaks if kind == BREAK else self.overhead
+        seg = Break(index=len(segs) + 1, session_id=self.current_session_id, start_ts=start, end_ts=end,
+                    during_report_index=self.cur.index, reason=reason, note=note, source=source, kind=kind)
+        segs.append(seg)
+        return seg
+
     def _end_session(self, end: float) -> None:
         if self.status == RUNNING:
             self._accrue(end)
         elif self.status == ON_BREAK:
             self._close_break(end)
+        elif self.status == ON_OVERHEAD:
+            self._close_overhead(end)
         s = self.open_session
         assert s is not None
         s.end_ts = max(end, s.start_ts)
@@ -393,17 +431,14 @@ class Assignment:
         self.status = RUNNING
 
     def _session_end(self, ts: float, p: Dict[str, Any]) -> None:
-        self._require(self.status in (RUNNING, ON_BREAK), "No active session")
+        self._require(self.status in (RUNNING, ON_BREAK, ON_OVERHEAD), "No active session")
         self._end_session(ts)
 
     def _break_start(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status != ON_OVERHEAD, "End overhead before pausing")
         self._require(self.status == RUNNING, "Can only pause while timing")
         self._accrue(ts)
-        self.breaks.append(Break(
-            index=len(self.breaks) + 1, session_id=self.current_session_id, start_ts=ts, end_ts=None,
-            during_report_index=self.cur.index,
-            reason=str(p.get("reason", "") or ""), note=str(p.get("note", "") or ""),
-        ))
+        self._segment(BREAK, ts, None, str(p.get("reason", "") or ""), str(p.get("note", "") or ""))
         self.cur.mark = None
         self.status = ON_BREAK
 
@@ -415,6 +450,23 @@ class Assignment:
             b.reason = str(p["reason"])
         if p.get("note"):
             b.note = str(p["note"])
+        self.cur.mark = ts
+        self.status = RUNNING
+
+    def _overhead_start(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status == RUNNING, "Overhead can only start while timing (not on break)")
+        self._accrue(ts)
+        self._segment(OVERHEAD, ts, None, str(p.get("reason", "") or ""), str(p.get("note", "") or ""))
+        self.cur.mark = None
+        self.status = ON_OVERHEAD
+
+    def _overhead_end(self, ts: float, p: Dict[str, Any]) -> None:
+        self._require(self.status == ON_OVERHEAD, "No overhead in progress")
+        o = self._close_overhead(ts)
+        if p.get("reason"):
+            o.reason = str(p["reason"])
+        if p.get("note"):
+            o.note = str(p["note"])
         self.cur.mark = ts
         self.status = RUNNING
 
@@ -437,7 +489,7 @@ class Assignment:
         self._accrue(ts)
         last = self.reports.pop()
         c = self.cur
-        for b in self.breaks:
+        for b in self.breaks + self.overhead:
             if b.during_report_index == c.index:
                 b.during_report_index = last.index
         self.cur = Current(
@@ -466,7 +518,7 @@ class Assignment:
             self._find_report(p).label = label
 
     def _gap_classified(self, ts: float, p: Dict[str, Any]) -> None:
-        self._require(self.status in (RUNNING, ON_BREAK), "No active session to classify a gap in")
+        self._require(self.status in (RUNNING, ON_BREAK, ON_OVERHEAD), "No active session to classify a gap in")
         cls = p.get("classification")
         self._require(cls in GAP_CLASSES, f"classification must be one of {GAP_CLASSES}")
         try:
@@ -477,29 +529,43 @@ class Assignment:
         self._require(gs <= ts + _EPS, "gap_start is after the classification time")
         gs = min(max(gs, self.last_ts or gs), ts)
 
+        reason, note = str(p.get("reason", "") or "other"), str(p.get("note", "") or "unrecorded gap")
         if cls == "active":
-            if self.status == ON_BREAK:  # break actually ended at the last event
-                self._close_break(gs)
+            # A break or overhead actually ended at the last event; RUNNING already counts the gap.
+            if self.status in (ON_BREAK, ON_OVERHEAD):
+                if self.status == ON_BREAK:
+                    self._close_break(gs)
+                else:
+                    self._close_overhead(gs)
                 self.cur.mark = gs
                 self.status = RUNNING
-            # RUNNING: the gap already counts as active time — nothing to change.
         elif cls == "break":
             if self.status == RUNNING:
                 self._accrue(gs)
-                self.breaks.append(Break(
-                    index=len(self.breaks) + 1, session_id=self.current_session_id, start_ts=gs, end_ts=ts,
-                    during_report_index=self.cur.index,
-                    reason=str(p.get("reason", "") or "other"),
-                    note=str(p.get("note", "") or "unrecorded gap"), source="gap",
-                ))
+                self._segment(BREAK, gs, ts, reason, note, source="gap")
                 self.cur.break_s_within += ts - gs
                 self.cur.mark = ts
+            elif self.status == ON_OVERHEAD:  # away during overhead: record the break, then resume overhead
+                o = self._close_overhead(gs)
+                self._segment(BREAK, gs, ts, reason, note, source="gap")
+                self.cur.break_s_within += ts - gs
+                self._segment(OVERHEAD, ts, None, o.reason, o.note)
             # ON_BREAK: the break simply continues.
+        elif cls == "overhead":
+            if self.status in (RUNNING, ON_BREAK):  # the gap was overhead work; then resume the report
+                if self.status == RUNNING:
+                    self._accrue(gs)
+                else:
+                    self._close_break(gs)
+                self._segment(OVERHEAD, gs, ts, str(p.get("reason", "") or ""), note, source="gap")
+                self.cur.mark = ts
+                self.status = RUNNING
+            # ON_OVERHEAD: the overhead simply continues.
         else:  # session_end at the last event
             self._end_session(gs)
 
     def _assignment_completed(self, ts: float, p: Dict[str, Any]) -> None:
-        if self.status in (RUNNING, ON_BREAK):
+        if self.status in (RUNNING, ON_BREAK, ON_OVERHEAD):
             self._end_session(ts)
         if p.get("set_n_to_graded") and self.graded >= 1 and self.graded != self.n_total:
             self.param_changes.append(ParamChange(ts, "n_total", self.n_total, self.graded))
@@ -512,9 +578,11 @@ class Assignment:
 
     def snapshot(self, now: float, history: Optional[List[Report]] = None) -> Dict[str, Any]:
         """Everything the UI needs; the browser extrapolates live values from the *_ms anchors."""
-        ob, os_ = self.open_break, self.open_session
+        ob, oo, os_ = self.open_break, self.open_overhead, self.open_session
         closed_wall = sum(s.wall() for s in self.sessions if s.end_ts is not None)
         closed_break = sum(b.duration() for b in self.breaks if b.end_ts is not None)
+        closed_overhead = sum(o.duration() for o in self.overhead if o.end_ts is not None)
+        sid = self.current_session_id
         pace = self.pace(history)
         last_ev = self.events[-1] if self.events else None
         sess = self.sessions[-1] if self.sessions else None
@@ -533,25 +601,32 @@ class Assignment:
             "open_break": None if ob is None else {
                 "index": ob.index, "start_ms": ob.start_ts * 1000, "reason": ob.reason, "note": ob.note,
                 "during_report_index": ob.during_report_index},
+            "open_overhead": None if oo is None else {
+                "index": oo.index, "start_ms": oo.start_ts * 1000, "reason": oo.reason, "note": oo.note,
+                "during_report_index": oo.during_report_index},
             "open_session": None if os_ is None else {"id": os_.id, "start_ms": os_.start_ts * 1000},
             "closed": {
                 "wall_s": closed_wall, "break_s": closed_break,
                 "break_count": len(self.breaks), "active_finished_s": self.active_finished(),
+                "overhead_s": closed_overhead, "overhead_count": len(self.overhead),
             },
             "balance_completed_s": self.balance_completed(),
             "budget_total_s": self.budget_total(),
             "pace_s": pace["pace_s"], "pace_basis": pace["basis"],
             "stats": {
                 "session": deviation_stats(self.session_reports()),
-                "session_id": self.current_session_id,
+                "session_id": sid,
                 "session_break_s": sum(b.duration() for b in self.breaks
-                                       if b.session_id == self.current_session_id and b.end_ts is not None),
+                                       if b.session_id == sid and b.end_ts is not None),
+                "session_overhead_s": sum(o.duration() for o in self.overhead
+                                          if o.session_id == sid and o.end_ts is not None),
                 "session_wall_closed_s": 0.0 if sess is None or sess.end_ts is None else sess.wall(),
                 "assignment": deviation_stats(self.reports),
                 "historical": deviation_stats(history or []),
             },
             "reports": [r.to_dict() for r in self.reports],
             "breaks": [b.to_dict(self.id) for b in self.breaks],
+            "overhead": [o.to_dict(self.id) for o in self.overhead],
             "sessions": [{"id": s.id, "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
                           "wall_s": iround(s.wall()) if s.end_ts is not None else None}
                          for s in self.sessions],
@@ -599,9 +674,32 @@ def duration_stats(values: List[float]) -> Dict[str, Any]:
     return out
 
 
-def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict[str, Any]:
-    """All figures for the completion summary (§5.5, §8). `history` excludes `a` itself."""
+def overhead_share(assignments: Iterable[Assignment]) -> Dict[str, Any]:
+    """Pooled overhead / on-task time across assignments that recorded overhead.
+
+    Assignments without any overhead are skipped: most predate overhead tracking, and pooling
+    them would pull the historical share towards zero.
+    """
+    oh = on_task = 0.0
+    n = 0
+    for x in assignments:
+        o = x.overhead_total(x.last_ts)
+        if o <= 0:
+            continue
+        t = x.active_finished() + (x.cur.active_exact if x.in_progress else 0.0) + o
+        oh, on_task, n = oh + o, on_task + t, n + 1
+    return {"assignments": n, "overhead_s": oh, "on_task_s": on_task,
+            "ratio": (oh / on_task) if on_task > 0 else None}
+
+
+def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
+                  history_assignments: Optional[List[Assignment]] = None) -> Dict[str, Any]:
+    """All figures for the completion summary (§5.5, §8). `history` excludes `a` itself.
+
+    `history_assignments` (other completed assignments) feeds the historical overhead share.
+    """
     history = [r for r in (history or []) if r.assignment_id != a.id]
+    hist_a = [x for x in (history_assignments or []) if x.id != a.id]
     rs = [r for r in a.reports if not r.excluded]
     times = [float(r.active_s) for r in rs]
     wall, brk = a.wall_total(), a.break_total()
@@ -609,6 +707,13 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict
 
     breaks = [b for b in a.breaks if b.end_ts is not None]
     durations = [b.duration() for b in breaks]
+    overhead = [o for o in a.overhead if o.end_ts is not None]
+    oh_durations = [o.duration() for o in overhead]
+    oh_total = sum(oh_durations)
+    on_task = active + oh_total
+    by_reason: Dict[str, List[float]] = {}
+    for o in overhead:
+        by_reason.setdefault(o.reason or "", []).append(o.duration())
 
     sessions = []
     for s in a.sessions:
@@ -621,6 +726,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict
             "mean_report_s": statistics.mean(srs_inc) if srs_inc else None,
             "break_s": sum(b.duration() for b in breaks if b.session_id == s.id),
             "break_count": sum(1 for b in breaks if b.session_id == s.id),
+            "overhead_s": sum(o.duration() for o in overhead if o.session_id == s.id),
         })
 
     half = len(times) // 2
@@ -653,6 +759,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict
                       for c in a.param_changes if c.field == "n_total"],
         "sessions_count": len(a.sessions),
         "wall_s": wall, "active_s": active, "break_s": brk,
+        "overhead_s": oh_total, "on_task_s": on_task,
         "budget_s": a.budget_total(), "budget_minus_active_s": a.budget_total() - active,
         "final_balance_s": a.balance_completed(),
         "durations": duration_stats(times),
@@ -666,6 +773,15 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict
             "longest_s": max(durations) if durations else None,
             "ratio_to_wall": (brk / wall) if wall > 0 else None,
         },
+        "overhead": {
+            "count": len(overhead), "total_s": oh_total,
+            "mean_s": statistics.mean(oh_durations) if oh_durations else None,
+            "longest_s": max(oh_durations) if oh_durations else None,
+            "ratio_to_on_task": (oh_total / on_task) if on_task > 0 else None,
+            "by_reason": sorted(({"reason": k, "count": len(v), "total_s": sum(v)} for k, v in by_reason.items()),
+                                key=lambda r: -r["total_s"]),
+            "historical": overhead_share(hist_a),
+        },
         "sessions": sessions,
         "first_half_mean_s": statistics.mean(first) if first else None,
         "second_half_mean_s": statistics.mean(second) if second else None,
@@ -674,4 +790,5 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None) -> Dict
         "cumulative_balance": cum_balance,
         "report_rows": [r.to_dict() for r in a.reports],
         "break_rows": [b.to_dict(a.id) for b in breaks],
+        "overhead_rows": [o.to_dict(a.id) for o in overhead],
     }

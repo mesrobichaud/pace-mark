@@ -1,4 +1,4 @@
-# Marking data (contains student labels — never commit, NFR-4)
+# Marking data (could contain student info — never commit, NFR-4)
 data/
 
 # Python
@@ -10,3 +10,6 @@ __pycache__/
 .DS_Store
 .vscode/
 *.swp
+
+# Design documents are kept locally, not in the repo
+grading-pace-tracker-design*.md
