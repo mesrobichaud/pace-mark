@@ -64,7 +64,7 @@
   }
   function pctSigned(p) {
     const v = Math.abs(p) < 0.05 ? 0 : p;
-    return (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(1) + ' %';
+    return (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(1) + '\u00a0%'; // non-breaking: never wrap as "28.4" / "%"
   }
   function clock(ms) {
     return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -692,8 +692,9 @@
 
   // ------------------------------------------------------------------ audio cue & wake lock
   let audioCtx = null;
-  function ensureAudio() {
-    if (!setting('audio_cue', false)) return;
+  // Browsers allow sound only after a user gesture; call this from one. `force` skips the setting check.
+  function ensureAudio(force) {
+    if (force !== true && !setting('audio_cue', false)) return;
     try {
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
@@ -1283,7 +1284,8 @@
         errEl.hidden = false;
         return;
       }
-      if (ui.audio_cue) ensureAudio();
+      if (server && server.settings) Object.assign(server.settings, ui); // don't wait for the next poll
+      if (ui.audio_cue) ensureAudio(true);
     }
     if (Object.keys(param).length) sendEvent('PARAM_CHANGED', param);
     $('dlg-settings').close();
@@ -1445,6 +1447,9 @@
 
   function bind() {
     document.addEventListener('keydown', onKeyDown);
+    // Browsers allow sound only after a user gesture: unlock on clicks/taps too, not just keys.
+    document.addEventListener('pointerdown', () => ensureAudio(), true);
+    $('btn-test-beep').addEventListener('click', () => { ensureAudio(true); beep(); });
     document.addEventListener('keyup', onKeyUp);
     document.addEventListener('pointerdown', ensureAudio);
 

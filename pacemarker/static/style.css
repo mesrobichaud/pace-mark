@@ -163,6 +163,8 @@ fieldset { border: 1px solid var(--border); border-radius: 8px; margin: 0 0 12px
 legend { padding: 0 6px; font-weight: 650; font-size: .9rem; }
 .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; }
 .check input { width: 18px; height: 18px; }
+.check-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.check-row .btn { margin-top: 10px; }
 .file-btn { position: relative; overflow: hidden; }
 .file-btn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
 
@@ -279,7 +281,8 @@ legend { padding: 0 6px; font-weight: 650; font-size: .9rem; }
 .row-cells { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; }
 .cell { display: flex; flex-direction: column; min-width: 0; }
 .cell-k { font-size: .78rem; color: var(--muted); }
-.cell-v { font-size: 1.15rem; font-weight: 650; white-space: nowrap; }
+/* May wrap between a time and its percentage when the column is narrow, instead of spilling into the next cell. */
+.cell-v { font-size: 1.15rem; font-weight: 650; }
 .cell-n { font-size: .78rem; color: var(--muted); }
 
 /* ---------------------------------------------------------------- lists */
