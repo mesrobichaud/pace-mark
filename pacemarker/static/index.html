@@ -6,6 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>Pace Marker</title>
 <link rel="icon" href="data:,">
+<script>try { var t = JSON.parse(localStorage.getItem("pm.theme")); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -78,14 +79,19 @@
 
 <!-- ================================================================ TRACKER -->
 <main id="screen-tracker" class="screen" hidden>
-  <header class="topbar">
+  <header class="topbar topbar-tracker">
+    <button type="button" class="crumb" id="btn-assignments" title="Assignments">
+      <svg width="12" height="20" viewBox="0 0 12 20" aria-hidden="true"><path d="M10 2 2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Assignments</span>
+    </button>
     <div class="topbar-title">
       <h1 id="t-name"></h1>
       <div class="muted" id="t-meta"></div>
     </div>
     <div class="topbar-actions">
-      <button type="button" class="btn" id="btn-settings">Settings</button>
-      <button type="button" class="btn" id="btn-assignments">Assignments</button>
+      <button type="button" class="tool-btn" id="btn-settings" title="Settings" aria-label="Settings">
+        <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
     </div>
   </header>
 
@@ -98,13 +104,25 @@
       <button type="button" class="btn btn-small" data-action="complete">Complete assignment</button>
     </div>
 
+    <div class="current-grid">
+    <div class="ring" id="cur-ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true">
+        <circle class="ring-track" cx="60" cy="60" r="52" fill="none" stroke-width="9"/>
+        <circle class="ring-fill" id="cur-progress" cx="60" cy="60" r="52" fill="none" stroke-width="9" stroke-linecap="round" stroke-dasharray="326.73" stroke-dashoffset="326.73"/>
+        <circle class="ring-tick" id="cur-warn-mark" cx="60" cy="60" r="52" fill="none" stroke-width="9" stroke-dasharray="1.2 326.73"/>
+      </svg>
+      <div class="ring-in">
+        <div class="timer" id="cur-timer" aria-live="off">00:00</div>
+        <div class="ring-of" id="cur-of"></div>
+      </div>
+    </div>
+
+    <div class="current-main">
     <div class="current-head">
-      <span class="current-title" id="cur-title">CURRENT REPORT</span>
+      <span class="current-title" id="cur-title">Current report</span>
       <span class="state-badge" id="cur-badge"></span>
       <button type="button" class="head-btn" id="btn-overhead" title="O: marking work that is not on one report (calibration, cross-checks, …)" hidden>+ Overhead</button>
     </div>
-    <div class="timer" id="cur-timer" aria-live="off">00:00</div>
-    <div class="progress" aria-hidden="true"><div class="progress-fill" id="cur-progress"></div><div class="progress-warn" id="cur-warn-mark"></div></div>
     <div class="current-sub" id="cur-sub"></div>
 
     <div class="break-panel" id="break-panel" hidden>
@@ -142,11 +160,13 @@
     </div>
 
     <div class="actions" id="actions-running">
-      <button type="button" class="btn btn-huge btn-primary" id="btn-finish">FINISH REPORT</button>
-      <button type="button" class="btn btn-huge" id="btn-pause">PAUSE</button>
+      <button type="button" class="btn btn-huge btn-primary" id="btn-finish">Finish Report</button>
+      <button type="button" class="btn btn-huge" id="btn-pause">Pause</button>
     </div>
     <div class="actions" id="actions-idle" hidden>
-      <button type="button" class="btn btn-huge btn-primary" id="btn-start">START SESSION</button>
+      <button type="button" class="btn btn-huge btn-primary" id="btn-start">Start Session</button>
+    </div>
+    </div>
     </div>
     <div id="completed-panel" class="completed-panel" hidden></div>
   </section>
@@ -154,7 +174,7 @@
   <!-- headline numbers -->
   <section class="stats">
     <div class="stat-group counts">
-      <div class="stat"><div class="stat-k">Graded</div><div class="stat-v" id="s-graded">0</div></div>
+      <div class="stat"><div class="stat-k">Graded</div><div class="stat-v" id="s-graded">0</div><div class="meter" aria-hidden="true"><i id="s-graded-meter"></i></div></div>
       <div class="stat"><div class="stat-k">Remaining</div><div class="stat-v" id="s-remaining">0</div></div>
       <div class="stat"><div class="stat-k">Balance</div><div class="stat-v" id="s-balance">00:00</div><div class="stat-n" id="s-balance-n"></div></div>
     </div>
@@ -165,24 +185,25 @@
     </div>
   </section>
 
-  <section class="card rows">
-    <div class="row-line">
-      <div class="row-k">Performance</div>
-      <div class="row-cells">
-        <div class="cell"><span class="cell-k">Session</span><span class="cell-v" id="d-session"></span><span class="cell-n" id="d-session-n"></span></div>
-        <div class="cell"><span class="cell-k">Assignment</span><span class="cell-v" id="d-assign"></span><span class="cell-n" id="d-assign-n"></span></div>
-        <div class="cell"><span class="cell-k">Historical</span><span class="cell-v" id="d-hist"></span><span class="cell-n" id="d-hist-n"></span></div>
+  <section class="groups">
+    <div class="group">
+      <h2>Performance</h2>
+      <div class="group-list">
+        <div class="cell"><div class="cell-main"><span class="cell-k">Session</span><span class="cell-n" id="d-session-n"></span></div><span class="cell-v" id="d-session"></span></div>
+        <div class="cell"><div class="cell-main"><span class="cell-k">Assignment</span><span class="cell-n" id="d-assign-n"></span></div><span class="cell-v" id="d-assign"></span></div>
+        <div class="cell"><div class="cell-main"><span class="cell-k">Historical</span><span class="cell-n" id="d-hist-n"></span></div><span class="cell-v" id="d-hist"></span></div>
       </div>
+      <p class="group-foot">Mean time over or under target per report. Report time only.</p>
     </div>
-    <div class="row-line">
-      <div class="row-k">Elapsed</div>
-      <div class="row-cells">
-        <div class="cell"><span class="cell-k">Wall</span><span class="cell-v" id="e-wall"></span><span class="cell-n">all sessions</span></div>
-        <div class="cell"><span class="cell-k">On task</span><span class="cell-v" id="e-ontask"></span><span class="cell-n">reports + overhead</span></div>
-        <div class="cell"><span class="cell-k">Active</span><span class="cell-v" id="e-active"></span><span class="cell-n">report time only</span></div>
-        <div class="cell"><span class="cell-k">Overhead</span><span class="cell-v" id="e-overhead"></span><span class="cell-n" id="e-overhead-n"></span></div>
-        <div class="cell"><span class="cell-k">Breaks</span><span class="cell-v" id="e-breaks"></span><span class="cell-n" id="e-breaks-n"></span></div>
-        <div class="cell"><span class="cell-k">This session</span><span class="cell-v" id="e-session"></span><span class="cell-n" id="e-session-n"></span></div>
+    <div class="group">
+      <h2>Elapsed</h2>
+      <div class="group-list">
+        <div class="cell"><span class="glyph" aria-hidden="true">W</span><div class="cell-main"><span class="cell-k">Wall</span><span class="cell-n">all sessions</span></div><span class="cell-v" id="e-wall"></span></div>
+        <div class="cell"><span class="glyph g-ontask" aria-hidden="true">T</span><div class="cell-main"><span class="cell-k">On task</span><span class="cell-n">reports + overhead</span></div><span class="cell-v" id="e-ontask"></span></div>
+        <div class="cell"><span class="glyph g-active" aria-hidden="true">A</span><div class="cell-main"><span class="cell-k">Active</span><span class="cell-n">report time only</span></div><span class="cell-v" id="e-active"></span></div>
+        <div class="cell"><span class="glyph g-overhead" aria-hidden="true">O</span><div class="cell-main"><span class="cell-k">Overhead</span><span class="cell-n" id="e-overhead-n"></span></div><span class="cell-v" id="e-overhead"></span></div>
+        <div class="cell"><span class="glyph g-break" aria-hidden="true">B</span><div class="cell-main"><span class="cell-k">Breaks</span><span class="cell-n" id="e-breaks-n"></span></div><span class="cell-v" id="e-breaks"></span></div>
+        <div class="cell"><span class="glyph g-session" aria-hidden="true">S</span><div class="cell-main"><span class="cell-k">This session</span><span class="cell-n" id="e-session-n"></span></div><span class="cell-v" id="e-session"></span></div>
       </div>
     </div>
   </section>
@@ -264,6 +285,14 @@
     </fieldset>
     <fieldset>
       <legend>Display</legend>
+      <div class="appearance">
+        <span id="appearance-label">Appearance</span>
+        <div class="seg" role="radiogroup" aria-labelledby="appearance-label">
+          <label><input type="radio" name="theme" value="system"><span>System</span></label>
+          <label><input type="radio" name="theme" value="light"><span>Light</span></label>
+          <label><input type="radio" name="theme" value="dark"><span>Dark</span></label>
+        </div>
+      </div>
       <div class="form-grid">
         <label class="field"><span>Warning at (fraction of T)</span><input type="number" name="warn_ratio" min="0.05" max="5" step="0.05"></label>
         <label class="field"><span>Over at (fraction of T)</span><input type="number" name="over_ratio" min="0.05" max="5" step="0.05"></label>
