@@ -14,3 +14,6 @@ __pycache__/
 # Design documents are kept locally, not in the repo
 proposed-design.md
 design-v*.md
+
+# Built demo site (python3 demo/build.py)
+_site/

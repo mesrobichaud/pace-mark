@@ -1,20 +1,7 @@
-"""Local HTTP server (stdlib only). Binds to 127.0.0.1; serves the UI and a small JSON API.
+"""Local HTTP server (stdlib only). Binds to 127.0.0.1; serves the UI and the JSON API.
 
-API (all POST bodies are JSON; every success returns the full state unless noted):
-
-  GET  /api/state                         -> state
-  GET  /api/assignment?assignment_id=ID   -> {"snapshot": ...} for any assignment (read-only view)
-  GET  /api/file?assignment_id=ID&table=T[&download=1]
-           T in events|reports|breaks (incl. overhead)|summary_md|summary_html ; or table=assignments (no id)
-  POST /api/assignments {name, course, n_total, target_s, ts_ms}
-  POST /api/activate    {assignment_id | null}
-  POST /api/event       {assignment_id, event_type, payload, ts_ms, uid}
-  POST /api/settings    {key: value, ...}
-  POST /api/summary     {assignment_id}            (re)generate summary.md / summary.html
-  POST /api/reveal      {assignment_id?}           open the folder in Finder/Explorer
-  POST /api/import      {csv: "<events.csv text>"}
-
-Errors: HTTP 4xx with {"error": "..."}; 409 means the event was rejected by the engine.
+The API itself is in ``api.py``; this module adds only HTTP: the host check, JSON body parsing,
+static files and opening folders.
 """
 from __future__ import annotations
 
@@ -22,46 +9,15 @@ import json
 import mimetypes
 import platform
 import subprocess
-import time
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, urlparse
 
 from . import __version__
-from .engine import EventError
+from .api import ApiError, Response, dispatch
 from .store import Store
 
 STATIC_DIR = Path(__file__).parent / "static"
-TABLES = ("events", "reports", "breaks", "summary_md", "summary_html")
-
-
-class ApiError(Exception):
-    def __init__(self, status: int, message: str):
-        super().__init__(message)
-        self.status = status
-
-
-def build_state(store: Store) -> Dict[str, Any]:
-    with store.lock:
-        now = time.time()
-        aid = store.settings.get("active_assignment_id")
-        active = store.assignments.get(aid) if aid else None
-        rows = store.index_rows()
-        for row in rows:
-            row["status"] = store.assignments[row["assignment_id"]].status
-        return {
-            "version": __version__,
-            "server_time_ms": now * 1000,
-            "data_dir": str(store.dir.resolve()),
-            "settings": dict(store.settings),
-            "assignments": rows,
-            "load_errors": store.load_errors,
-            "summary_errors": store.summary_errors,
-            "active": None if active is None else active.snapshot(
-                now, store.history_reports(exclude_id=active.id)),
-        }
 
 
 def make_handler(store: Store):
@@ -114,8 +70,6 @@ def make_handler(store: Store):
                 fn()
             except ApiError as e:
                 self._json({"error": str(e)}, e.status)
-            except EventError as e:
-                self._json({"error": str(e)}, 409)
             except Exception as e:  # pragma: no cover - last-resort guard
                 self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
@@ -128,21 +82,20 @@ def make_handler(store: Store):
             self._handle(self._post)
 
         def _get(self) -> None:
-            url = urlparse(self.path)
-            q = {k: v[0] for k, v in parse_qs(url.query).items()}
-            if url.path == "/api/state":
-                return self._json(build_state(store))
-            if url.path == "/api/assignment":
-                a = store.assignments.get(q.get("assignment_id", ""))
-                if a is None:
-                    raise ApiError(404, "Unknown assignment")
-                with store.lock:
-                    return self._json({"snapshot": a.snapshot(time.time(), store.history_reports(exclude_id=a.id))})
-            if url.path == "/api/file":
-                return self._file(q)
-            return self._static(url.path)
+            r = dispatch(store, "GET", self.path)
+            if r is None:
+                r = self._static(self.path.split("?", 1)[0])
+            self._reply(r)
 
-        def _static(self, path: str) -> None:
+        def _post(self) -> None:
+            body = self._body()
+            r = dispatch(store, "POST", self.path, body, reveal=_reveal)
+            self._reply(r or Response(404, b'{"error": "Not found"}', "application/json; charset=utf-8", {}))
+
+        def _reply(self, r: Response) -> None:
+            self._send(r.status, r.body, r.ctype, r.headers)
+
+        def _static(self, path: str) -> Response:
             rel = "index.html" if path in ("/", "") else path.lstrip("/")
             target = (STATIC_DIR / rel).resolve()
             if STATIC_DIR.resolve() not in target.parents and target != STATIC_DIR.resolve() or not target.is_file():
@@ -150,66 +103,7 @@ def make_handler(store: Store):
             ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype in ("application/javascript",):
                 ctype += "; charset=utf-8"
-            self._send(200, target.read_bytes(), ctype)
-
-        def _file(self, q: Dict[str, str]) -> None:
-            table = q.get("table", "")
-            if table == "assignments":
-                p = store.index_path
-            else:
-                aid = q.get("assignment_id", "")
-                if aid not in store.assignments or table not in TABLES:
-                    raise ApiError(404, "Unknown file")
-                p = store.path(aid, table)
-            if not p.exists():
-                raise ApiError(404, "File not generated yet")
-            ctype = {".csv": "text/csv", ".md": "text/markdown", ".html": "text/html"}[p.suffix] + "; charset=utf-8"
-            extra = {"Content-Disposition": f'attachment; filename="{p.name}"'} if q.get("download") else {}
-            self._send(200, p.read_bytes(), ctype, extra)
-
-        def _post(self) -> None:
-            path = urlparse(self.path).path
-            body = self._body()
-            if path == "/api/assignments":
-                name = str(body.get("name", "")).strip()
-                if not name:
-                    raise ApiError(400, "Name is required")
-                self._require_switchable(None)
-                store.create_assignment(name, str(body.get("course", "") or ""), int(body.get("n_total", 0)),
-                                        int(body.get("target_s", 900)), body.get("ts_ms"))
-            elif path == "/api/activate":
-                aid = body.get("assignment_id")
-                if aid is not None and aid not in store.assignments:
-                    raise ApiError(404, "Unknown assignment")
-                self._require_switchable(aid)
-                store.save_settings({"active_assignment_id": aid})
-            elif path == "/api/event":
-                store.append_event(str(body.get("assignment_id", "")), str(body.get("event_type", "")),
-                                   body.get("payload") or {}, body.get("ts_ms"), body.get("uid"))
-            elif path == "/api/settings":
-                body.pop("active_assignment_id", None)
-                store.save_settings(body)
-            elif path == "/api/summary":
-                aid = str(body.get("assignment_id", ""))
-                if aid not in store.assignments:
-                    raise ApiError(404, "Unknown assignment")
-                store.write_summary(aid)
-            elif path == "/api/reveal":
-                aid = body.get("assignment_id")
-                folder = store.folder(aid) if aid in store.assignments else store.dir
-                _reveal(folder)
-            elif path == "/api/import":
-                a = store.import_events(str(body.get("csv", "")))
-                return self._json({**build_state(store), "imported": a.id})
-            else:
-                raise ApiError(404, "Not found")
-            self._json(build_state(store))
-
-        def _require_switchable(self, new_id: Optional[str]) -> None:
-            cur_id = store.settings.get("active_assignment_id")
-            cur = store.assignments.get(cur_id) if cur_id else None
-            if cur is not None and cur_id != new_id and cur.open_session is not None:
-                raise ApiError(409, f"End the session in “{cur.name}” before switching assignments")
+            return Response(200, target.read_bytes(), ctype, {})
 
     return Handler
 

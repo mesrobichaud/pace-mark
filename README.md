@@ -106,4 +106,20 @@ python3 -m unittest discover -s tests -t .    # includes the acceptance tests
 ```
 
 Layout: `pacemarker/engine.py` (event replay and statistics), `store.py` (CSV persistence),
-`server.py` (JSON API), `summary.py` (summary documents), `static/` (UI); `grader.py` is the entry point.
+`api.py` (JSON API), `server.py` (local HTTP server), `summary.py` (summary documents), `static/` (UI);
+`grader.py` is the entry point.
+
+### Browser demo
+
+`demo/` builds a static copy of the app that runs entirely in the browser, with made-up data.
+[Pyodide](https://pyodide.org) runs the app's own Python in the page, and `demo/demo.js` answers the
+page's `/api/` requests from it, so the demo always matches the real engine. Each load generates a new
+history (course, assignments, and a situation such as on a break or over target); `?scenario=` picks the
+situation and `?seed=` repeats a history. Nothing is saved or sent anywhere.
+
+```bash
+python3 demo/build.py                  # writes _site/
+python3 -m http.server -d _site 8000   # then open http://127.0.0.1:8000/
+```
+
+`.github/workflows/pages.yml` runs the tests and publishes the demo to GitHub Pages on every push to `main`.
