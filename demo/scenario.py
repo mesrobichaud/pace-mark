@@ -12,8 +12,8 @@ from __future__ import annotations
 import random
 from typing import Any, Dict, List, Optional, Tuple
 
-from pacemarker import engine
-from pacemarker.store import Store
+from pacemark import engine
+from pacemark.store import Store
 
 SCENARIOS: Dict[str, str] = {
     "marking": "Marking a report",

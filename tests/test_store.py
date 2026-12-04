@@ -9,10 +9,10 @@ import threading
 import unittest
 from pathlib import Path
 
-from pacemarker import engine
-from pacemarker.engine import Assignment, EventError
-from pacemarker.server import serve
-from pacemarker.store import Store, parse_events_csv
+from pacemark import engine
+from pacemark.engine import Assignment, EventError
+from pacemark.server import serve
+from pacemark.store import Store, parse_events_csv
 
 from tests.helpers import T0
 

@@ -1,4 +1,4 @@
-/* Pace Marker: browser UI.
+/* PaceMark: browser UI.
  *
  * The server is the only source of derived values. Every POST returns the full state; between
  * events, live values are extrapolated from the snapshot's *_ms anchors with the wall clock
@@ -1036,7 +1036,7 @@
 
   function renderLive() {
     if (!server || !view || screen === 'list') {
-      document.title = 'Pace Marker';
+      document.title = 'PaceMark';
       return;
     }
     const a = view;

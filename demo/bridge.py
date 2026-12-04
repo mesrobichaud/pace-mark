@@ -1,7 +1,7 @@
 """Glue between demo.js and the app's Python, running in Pyodide inside the browser tab.
 
 The page's requests to /api/... are handed to :func:`handle`, which calls the same
-``pacemarker.api.dispatch`` the real server uses. The data folder is Pyodide's in-memory file
+``pacemark.api.dispatch`` the real server uses. The data folder is Pyodide's in-memory file
 system, so everything disappears when the tab is closed or reloaded.
 """
 from __future__ import annotations
@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Optional
 
 from demo import scenario
-from pacemarker.api import dispatch, json_response
-from pacemarker.store import Store
+from pacemark.api import dispatch, json_response
+from pacemark.store import Store
 
-DATA_DIR = Path("/this-browser-tab/PaceMarker")
+DATA_DIR = Path("/this-browser-tab/PaceMark")
 _store: Optional[Store] = None
 
 

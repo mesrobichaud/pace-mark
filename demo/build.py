@@ -3,8 +3,8 @@
 
     python3 demo/build.py [OUT_DIR]      # default: _site
 
-Copies the app's page (pacemarker/static), adds the demo shim (demo.js, demo.css), and bundles
-the Python that runs in the browser (pacemarker/*.py plus demo/scenario.py and demo/bridge.py)
+Copies the app's page (pacemark/static), adds the demo shim (demo.js, demo.css), and bundles
+the Python that runs in the browser (pacemark/*.py plus demo/scenario.py and demo/bridge.py)
 into py-bundle.json. Serve OUT_DIR with any static web server, e.g.
 
     python3 -m http.server -d _site 8000
@@ -18,8 +18,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DEMO = ROOT / "demo"
-STATIC = ROOT / "pacemarker" / "static"
-PY_FILES = sorted((ROOT / "pacemarker").glob("*.py")) + [DEMO / "scenario.py", DEMO / "bridge.py"]
+STATIC = ROOT / "pacemark" / "static"
+PY_FILES = sorted((ROOT / "pacemark").glob("*.py")) + [DEMO / "scenario.py", DEMO / "bridge.py"]
 
 
 def insert(html: str, anchor: str, text: str, before: bool = True) -> str:
@@ -40,7 +40,7 @@ def build(out: Path) -> None:
     html = insert(html, '<link rel="stylesheet" href="style.css">', '\n<link rel="stylesheet" href="demo.css">',
                   before=False)
     html = insert(html, '<script src="app.js"></script>', '<script src="demo.js"></script>\n')
-    html = html.replace("<title>Pace Marker</title>", "<title>Pace Marker demo</title>")
+    html = html.replace("<title>PaceMark</title>", "<title>PaceMark demo</title>")
     page.write_text(html, encoding="utf-8")
 
     bundle = {str(p.relative_to(ROOT)).replace("\\", "/"): p.read_text(encoding="utf-8") for p in PY_FILES}

@@ -8,8 +8,8 @@ import unittest
 from pathlib import Path
 
 from demo import scenario
-from pacemarker.api import build_state, dispatch
-from pacemarker.store import Store
+from pacemark.api import build_state, dispatch
+from pacemark.store import Store
 
 STATUS = {"marking": "running", "warning": "running", "over": "running", "break": "break",
           "overhead": "overhead", "idle": "idle", "fresh": "idle", "completed": "completed", "away": "running"}

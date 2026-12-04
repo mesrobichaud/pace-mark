@@ -1,4 +1,4 @@
-/* Pace Marker browser demo.
+/* PaceMark browser demo.
  *
  * Loaded just before app.js. It runs the app's own Python (engine, store, API) in this tab with
  * Pyodide and answers the page's /api/ requests from it, so app.js runs unchanged. Data lives in
@@ -144,7 +144,7 @@
         localStorage.setItem('gpt.alive', JSON.stringify({ assignment_id: info.assignment_id, ms: Date.now() }));
       } catch (e) { /* storage blocked: the app shows the gap prompt instead */ }
     }
-    window.paceMarkerDemo = { seed, ...info };
+    window.paceMarkDemo = { seed, ...info };
   }
 
   function showFailure(e) {
