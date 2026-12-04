@@ -66,8 +66,8 @@ For each _assignment_ there are `N` _reports_, and grading takes place over one 
 
 | Key | Action |
 |---|---|
-| Space or Enter | Finish report (or begin session when idle) |
-| B | Pause or resume |
+| Enter | Finish report (or begin session when idle) |
+| Space or B | Pause or resume |
 | O | Start or end overhead |
 | Ctrl+Z (⌘Z) | Undo the last finish, as many times as you like |
 | X | Exclude or include the last report |

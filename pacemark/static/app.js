@@ -523,7 +523,7 @@
   function doFinish() {
     const a = view;
     if (!canFinish(a)) {
-      if (a && a.status === 'break') toast('Finish is disabled during a break. Resume first (B).');
+      if (a && a.status === 'break') toast('Finish is disabled during a break. Resume first (Space).');
       if (a && a.status === 'overhead') toast('Finish is disabled during overhead. End it first (O).');
       return;
     }
@@ -572,7 +572,7 @@
       sendEvent('OVERHEAD_END', payload);
       lsSet(LS_OVERHEAD, null);
     } else if (a.status === 'break') {
-      toast('Resume from the break before starting overhead (B).');
+      toast('Resume from the break before starting overhead (Space).');
     }
   }
   function doUndo() {
@@ -858,13 +858,13 @@
 
     $('btn-finish').disabled = !canFinish(a);
     $('btn-finish').title = st === 'break' ? 'Disabled during a break'
-      : st === 'overhead' ? 'Disabled during overhead' : a.remaining <= 0 ? 'All reports graded' : 'Space / Enter';
+      : st === 'overhead' ? 'Disabled during overhead' : a.remaining <= 0 ? 'All reports graded' : 'Enter';
     const pause = $('btn-pause');
     pause.textContent = st === 'break' ? 'Resume' : st === 'overhead' ? 'End Overhead' : 'Pause';
     pause.classList.toggle('is-resume', st === 'break');
     pause.classList.toggle('is-end-overhead', st === 'overhead');
     pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
-    pause.title = st === 'overhead' ? 'O' : 'B';
+    pause.title = st === 'overhead' ? 'O' : 'Space / B';
     $('btn-start').disabled = st !== 'idle';
     $('btn-undo').disabled = completed || !a.reports.length;
     $('btn-exclude').disabled = completed || !a.reports.length;
@@ -1419,7 +1419,7 @@
       $('export-menu').hidden = true;
       return;
     }
-    if (e.key === ' ' || e.key === 'Enter') {
+    if (e.key === 'Enter') {
       e.preventDefault(); // also stops a focused button from being "clicked" a second time
       if (e.repeat) return;
       if (view.status === 'idle') doStart();
@@ -1427,8 +1427,9 @@
       return;
     }
     switch (e.key.toLowerCase()) {
+      case ' ':
       case 'b':
-        e.preventDefault();
+        e.preventDefault(); // for Space, also stops a focused button from being "clicked"
         if (!e.repeat) doPauseToggle();
         break;
       case 'o':
