@@ -1,103 +1,117 @@
-# Pace Marker: Tracking tools for grading
+# pace-mark: track your grading
 
-A timing tool for marking a batch of reports against a per-report time target. It keeps a continuous record of how long each report took,
-performance (ahead of or behind target), break time, and the remaining workload. 
+P<small>ACE</small>M<small>ARK</small> tracks time spent grading using per-report targets and an overall marking budget. It runs in your browser. 
+
+## Install
+
+Requires base Python 3.8 or later. 
+
+**With pipx.** This gives you a `pacemark` command you can run from any folder.
+
+```bash
+pipx install git+https://github.com/mesrobichaud/pace-marker.git
+pacemark
+```
+
+To update, run `pipx upgrade pacemark`.
+
+**With git.** 
+
+```bash
+git clone https://github.com/mesrobichaud/pace-marker.git
+cd pace-marker
+python3 grader.py
+```
+
+**As a ZIP.** 
+
+On GitHub, choose **Code → Download ZIP**, unzip it, and run `python3 grader.py` in
+that folder. To update, download the ZIP again.
+
 
 ## Run
 
 ```bash
-python3 grader.py                    # opens http://127.0.0.1:8765/ ; data goes to your user data folder
-python3 grader.py --data-dir ~/marking-data --port 8800 --no-browser
+pacemark            # starts the server and opens http://127.0.0.1:8765/
 ```
 
-Requires Python ≥ 3.8 and uses only the standard library. The server binds to `127.0.0.1` with no network dependency. Stopping it (Ctrl+C) is always safe,
-because every event is written to disk as it happens.
+Options:
 
-## Using it
+- `--data-dir PATH` stores data in PATH instead of your user data folder. See [Data](#data).
+- `--port N` tries port N first. The default is 8765, and PaceMark moves to the next free port if it's taken.
+- `--no-browser` starts the server without opening a browser tab.
 
-1. **Create an assignment**: name, optional course, number of reports `N`, and target time `T` (default 15:00).
-2. **Start session**: the clock for report #1 starts immediately.
-3. **Finish report** (Space / Enter) records the report and starts the next one. You can
-   optionally type a label first, such as a note for yourself; press `L` to jump to the label
-   field, then Enter. Labels are not needed for any statistic. If a label identifies a
-   student, see [Privacy](#privacy).
-4. **Pause** (`B`) for breaks. Pick a reason (personal, interruption, meal, other) and an
-   optional note while paused. Finish is disabled during a break.
-5. **Overhead** (`O`, or *+ Overhead* in the current-report header) for marking work that isn't
-   on one report: calibration, cross-checks, rubric questions, class-wide feedback. The report
-   clock freezes and an overhead clock runs; press `O` or *End overhead* to go back. Overhead
-   counts toward **on-task** time only. Session average, balance, ETA and Performance stay report-only.
-6. **End session** at the end of a sitting. The report in progress keeps its time, and the gap
-   until the next *Start session* counts as neither active nor break time.
-7. **Complete assignment** writes the final CSVs and a summary (Markdown plus printable HTML with charts).
+The server listens on
+`127.0.0.1`. Stopping with Ctrl+C is safe (no data loss).
 
-You can change `N` and `T` in Settings at any time. Finished reports keep the target they were
-timed against, and balance and Performance count them at that target. Once all `N` reports are graded,
-Finish is disabled: raise `N` in Settings to keep going, or complete the assignment.
+## Usage
+
+For each _assignment_ there are `N` _reports_, and grading takes place over one or more grading _sessions_. Statistics are computed at each of these three levels. 
+
+1. **Create an assignment**: name, course, # reports `N`, 
+   target time `T`. 
+2. **Start session** (`Enter`) to start the clock.
+3. **Finish report** concludes the report and starts the next one. 
+
+    Optionally you may label reports first (see [Privacy](#privacy)).
+4. **Pause** (`B`) for breaks. 
+5. **Overhead** (`O`, or selecting *Overhead* in the header) is for marking work that isn't a report (e.g., cross-checks, general feedback).
+
+   Overhead counts toward on-task time only and is excluded from performance metrics.
+6. **End session** at the end of a sitting. 
+7. **Complete assignment** writes the final CSV files and a summary, in Markdown and as printable
+   HTML with charts.
 
 | Key | Action |
 |---|---|
-| Space / Enter | Finish report |
-| B | Pause / resume |
-| O | Start / end overhead |
-| Ctrl+Z (⌘Z) | Undo last finish (unlimited) |
-| X | Toggle exclude on the last report |
-| L | Focus label field (Esc to leave) |
+| Space or Enter | Finish report (or begin session when idle) |
+| B | Pause or resume |
+| O | Start or end overhead |
+| Ctrl+Z (⌘Z) | Undo the last finish, as many times as you like |
+| X | Exclude or include the last report |
+| L | Go to the label field (Esc leaves it) |
 
-If the page was closed (or the laptop slept) during a session, you're asked on return how the
-gap should count: active time on the current report, overhead, a break, or the session ending at the last event.
-A quick reload (within about a minute) doesn't ask. The question also appears if the computer
-slept for more than 5 minutes with the page open.
+If you closed the page or the computer slept during a session, P<small>ACE</small>M<small>ARK</small> asks how to count the
+gap when you come back. 
 
 ## Data
 
-Everything is plain CSV in a data folder **outside the code folder**, in your operating
-system's per-user app-data location:
+Pace Marker stores everything as plain CSV in a data folder outside the code folder, in your
+operating system's per-user app data location:
 
 | OS | Data folder |
 |---|---|
 | macOS | `~/Library/Application Support/PaceMarker` |
 | Windows | `%APPDATA%\PaceMarker` |
-| Linux / other | `$XDG_DATA_HOME/PaceMarker`, or `~/.local/share/PaceMarker` |
+| Linux and others | `$XDG_DATA_HOME/PaceMarker`, or `~/.local/share/PaceMarker` |
 
-To use another folder, pass `--data-dir`, or set the `PACEMARKER_DATA_DIR` environment
-variable (`--data-dir` wins). The folder in use is printed at startup and shown on the
-Assignments screen; *Open data folder* opens it. Earlier versions kept data in `./data` inside
-the code folder; if that folder still holds data, a notice at startup says so. Data is never
-moved automatically: move the folder's contents into the new folder, or keep using it with
-`--data-dir ./data`.
+To use another folder, pass `--data-dir` or set the `PACEMARKER_DATA_DIR` environment variable. Pace Marker prints the folder in use at startup and shows it on
+the Assignments screen, where *Open data folder* opens it.
 
 ```
 PaceMarker/
-  assignments.csv                         one row per assignment (cumulative index)
+  assignments.csv                         one row per assignment, across all assignments
   settings.json
   2026-11-21_eng-123-lab-3/
-    2026-11-21_eng-123-lab-3_events.csv   canonical append-only event log
-    2026-11-21_eng-123-lab-3_reports.csv  derived
-    2026-11-21_eng-123-lab-3_breaks.csv   derived (breaks and overhead, `kind` column)
+    2026-11-21_eng-123-lab-3_events.csv   the event log, only ever appended to
+    2026-11-21_eng-123-lab-3_reports.csv  derived from the event log
+    2026-11-21_eng-123-lab-3_breaks.csv   derived; breaks and overhead, told apart by the kind column
     2026-11-21_eng-123-lab-3_summary.md / .html
 ```
 
-The design is **event-sourced**. `events.csv` is the only source of truth, and every other file
-and every number on screen is recomputed from it, which makes undo, crash recovery and target
-changes deterministic. To move an assignment to another machine, copy its folder into
-the other data folder (or use *Import events.csv*). To delete an assignment, delete its folder
-while the server is stopped.
-
-Historical statistics pool every report from all completed assignments in the data folder.
+`events.csv` is the only source of truth. Pace Marker recomputes every other file and every number
+on screen from it, so undo, crash recovery and target changes always give the same result. To move
+an assignment to another machine, copy its folder into the other data folder, or use
+*Import events.csv*. To delete an assignment, stop the server and delete its folder.
 
 ## Privacy
 
-- **Local only.** The tool makes no network requests and listens only on `127.0.0.1`. All data
-  stays in your data folder, which is outside the code folder, so it can't be committed to git
-  by accident.
-- **What is stored.** Times (report durations, breaks, overhead) plus anything you type into
-  labels, notes and assignment names. If you enter student IDs or names, the data folder holds
-  student information: handle it like the rest of your grading records, under your
-  institution's policies.
-- **Sharing.** Labels appear in `reports.csv`, `events.csv` and the summary documents. Check
-  them before sending these files to anyone.
-- **This repository** contains code only. No marking data has ever been committed to it.
+- **Local only.** Pace Marker makes no network requests and listens only on `127.0.0.1`. All data
+  stays in your data folder. That folder is outside the code folder, so it can't be committed to git and agents working in the repository won't see it.
+- **What is stored.** P<small>ACE</small>M<small>ARK</small> logs times plus anything you
+  type into labels, notes and assignment names. If student IDs or names are used as labels, the data folder should be handled like any grading record according to
+  institutional policies.
+- **Sharing.** Labels also appear in `reports.csv`, `events.csv` and the summary documents. Note however they aren't required or used in the calculation of any statistics.
 
 ## Development
 
@@ -105,21 +119,20 @@ Historical statistics pool every report from all completed assignments in the da
 python3 -m unittest discover -s tests -t .    # includes the acceptance tests
 ```
 
-Layout: `pacemarker/engine.py` (event replay and statistics), `store.py` (CSV persistence),
-`api.py` (JSON API), `server.py` (local HTTP server), `summary.py` (summary documents), `static/` (UI);
-`grader.py` is the entry point.
+The code is laid out as follows:
 
-### Browser demo
+- `grader.py` is the entry point.
+- `pacemarker/engine.py` replays events and computes the statistics.
+- `pacemarker/store.py` reads and writes the CSV files.
+- `pacemarker/api.py` answers the JSON API.
+- `pacemarker/server.py` is the local HTTP server.
+- `pacemarker/summary.py` writes the summary documents.
+- `pacemarker/static/` contains the page.
 
-`demo/` builds a static copy of the app that runs entirely in the browser, with made-up data.
-[Pyodide](https://pyodide.org) runs the app's own Python in the page, and `demo/demo.js` answers the
-page's `/api/` requests from it, so the demo always matches the real engine. Each load generates a new
-history (course, assignments, and a situation such as on a break or over target); `?scenario=` picks the
-situation and `?seed=` repeats a history. Nothing is saved or sent anywhere.
+## License
 
-```bash
-python3 demo/build.py                  # writes _site/
-python3 -m http.server -d _site 8000   # then open http://127.0.0.1:8000/
-```
+Copyright (C) 2026 Matt Robichaud
 
-`.github/workflows/pages.yml` runs the tests and publishes the demo to GitHub Pages on every push to `main`.
+P<small>ACE</small>M<small>ARK</small> is free software: you can redistribute it and/or modify it under the terms of the
+[GNU Affero General Public License](LICENSE) as published by the Free Software Foundation,
+either version 3 of the License or any later version.
