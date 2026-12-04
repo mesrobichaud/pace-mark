@@ -78,7 +78,7 @@
   strip.innerHTML = `
     <div class="demo-inner">
       <span class="demo-badge">Demo</span>
-      <span class="demo-text">Made-up data. It all runs in this tab: nothing is saved or sent, and a reload starts over.</span>
+      <span class="demo-text">Made-up data.</span>
       <span class="demo-controls">
         <label class="demo-pick">Scenario
           <select id="demo-scenario" disabled><option value="">Random</option></select>
