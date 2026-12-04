@@ -16,6 +16,8 @@
   const LS_LABEL = 'gpt.labelDraft';
   const LS_BREAK = 'gpt.breakDraft';
   const LS_OVERHEAD = 'gpt.overheadDraft';
+  const LS_THEME = 'pm.theme'; // also read by the inline script in index.html <head>
+  const RING_C = 2 * Math.PI * 52; // progress ring circumference (r = 52 in a 120 viewBox)
   const MINUS = '−';
   const SLEEP_JUMP_MS = 5 * 60 * 1000;
   const HEARTBEAT_MS = 5000;
@@ -852,13 +854,13 @@
     show('completed-panel', completed);
     show('cur-timer', !completed);
     show('cur-sub', !completed);
-    document.querySelector('.progress').hidden = completed;
+    $('cur-ring').hidden = completed;
 
     $('btn-finish').disabled = !canFinish(a);
     $('btn-finish').title = st === 'break' ? 'Disabled during a break'
       : st === 'overhead' ? 'Disabled during overhead' : a.remaining <= 0 ? 'All reports graded' : 'Space / Enter';
     const pause = $('btn-pause');
-    pause.textContent = st === 'break' ? 'RESUME' : st === 'overhead' ? 'END OVERHEAD' : 'PAUSE';
+    pause.textContent = st === 'break' ? 'Resume' : st === 'overhead' ? 'End Overhead' : 'Pause';
     pause.classList.toggle('is-resume', st === 'break');
     pause.classList.toggle('is-end-overhead', st === 'overhead');
     pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
@@ -888,7 +890,7 @@
       if (document.activeElement !== note) note.value = d.note || '';
     }
     if (st === 'idle') {
-      $('btn-start').textContent = 'START SESSION';
+      $('btn-start').textContent = 'Start Session';
     }
 
     // label draft survives reloads
@@ -1060,9 +1062,9 @@
     if (cur.dataset.state !== state) cur.dataset.state = state;
 
     const label = a.current.label ? ` · ${a.current.label}` : '';
-    const title = state === 'completed' ? 'ASSIGNMENT COMPLETED'
-      : allDone ? 'ALL REPORTS GRADED'
-        : `CURRENT REPORT #${a.current.index}${label}`;
+    const title = state === 'completed' ? 'Assignment completed'
+      : allDone ? 'All reports graded'
+        : `Report #${a.current.index}${label}`;
     setVal('cur-title', title);
     const badge = {
       completed: `Completed ${dateOf(a.completed_ts)}`, break: 'On break', overhead: 'Overhead',
@@ -1070,12 +1072,15 @@
       over: 'Over target', warning: 'Approaching target', neutral: 'On pace',
     }[state];
     setVal('cur-badge', badge);
-    setVal('cur-timer', hms(L.tcur, true));
+    const timerText = hms(L.tcur, true);
+    setVal('cur-timer', timerText);
+    $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
+    setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
     const frac = T > 0 ? Math.min(1, L.tcur / T) : 0;
-    $('cur-progress').style.width = (allDone ? 0 : frac * 100).toFixed(2) + '%';
-    const wm = $('cur-warn-mark');
-    wm.style.left = Math.min(100, (warnAt / T) * 100).toFixed(2) + '%';
-    wm.hidden = warnAt >= T;
+    $('cur-progress').style.strokeDashoffset = (RING_C * (1 - (allDone ? 0 : frac))).toFixed(2);
+    const wm = $('cur-warn-mark'); // tick on the ring at the warning threshold
+    wm.style.strokeDashoffset = (-RING_C * Math.min(1, warnAt / T) + 0.6).toFixed(2);
+    wm.style.display = warnAt >= T || allDone ? 'none' : '';
 
     let sub = '';
     if (state === 'completed') sub = '';
@@ -1097,6 +1102,7 @@
 
     // --- headline numbers
     setVal('s-graded', `${a.graded} / ${a.n_total}`);
+    $('s-graded-meter').style.width = (a.n_total > 0 ? Math.min(100, (100 * a.graded) / a.n_total) : 0).toFixed(1) + '%';
     setVal('s-remaining', String(Math.max(0, a.remaining)));
     const bal = Math.round(L.balance);
     setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
@@ -1206,6 +1212,17 @@
     if (primary) primary.focus();
   }
 
+  // ------------------------------------------------------------------ appearance (per browser; issue #7)
+  function themeChoice() {
+    const t = lsGet(LS_THEME, 'system');
+    return t === 'light' || t === 'dark' ? t : 'system';
+  }
+  function applyTheme(t) {
+    const root = document.documentElement;
+    if (t === 'light' || t === 'dark') root.dataset.theme = t;
+    else delete root.dataset.theme;
+  }
+
   function openSettings() {
     if (!view) return;
     const a = view;
@@ -1222,6 +1239,7 @@
     f.gap_prompt_s.value = s.gap_prompt_s;
     f.audio_cue.checked = !!s.audio_cue;
     f.wake_lock.checked = !!s.wake_lock;
+    f.theme.value = themeChoice();
     f.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
     $('settings-error').hidden = true;
     $('dlg-settings').showModal();
@@ -1288,8 +1306,14 @@
       if (ui.audio_cue) ensureAudio(true);
     }
     if (Object.keys(param).length) sendEvent('PARAM_CHANGED', param);
+    const theme = f.theme.value || 'system';
+    const themeChanged = theme !== themeChoice();
+    if (themeChanged) {
+      lsSet(LS_THEME, theme);
+      applyTheme(theme);
+    }
     $('dlg-settings').close();
-    if (Object.keys(ui).length || Object.keys(param).length) toast('Settings saved');
+    if (Object.keys(ui).length || Object.keys(param).length || themeChanged) toast('Settings saved');
   }
 
   // ------------------------------------------------------------------ list-screen actions
