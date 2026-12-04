@@ -146,6 +146,23 @@
       } catch (e) { /* Storage is blocked, so the app shows the gap prompt instead. */ }
     }
     window.paceMarkDemo = { seed, ...info };
+    if (info.scenario === 'fresh') openSettingsWhenReady();
+  }
+
+  // In the "New assignment" scenario, show the assignment's details in Settings so they can be
+  // checked or changed before marking starts. The made-up values stay unless the visitor edits them.
+  function openSettingsWhenReady() {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const tracker = document.getElementById('screen-tracker');
+      const button = document.getElementById('btn-settings');
+      if (tracker && !tracker.hidden && button && !document.querySelector('dialog[open]')) {
+        clearInterval(timer);
+        button.click();
+      } else if (Date.now() - started > 15000) {
+        clearInterval(timer);
+      }
+    }, 100);
   }
 
   function showFailure(e) {
