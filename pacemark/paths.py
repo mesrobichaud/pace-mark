@@ -1,8 +1,8 @@
 """Where marking data lives (issue #4).
 
 Data goes in the operating system's per-user app-data folder, never inside the code folder.
-That keeps it out of any git working copy (so it cannot be committed by accident) and out of
-Python's install directory after ``pip install``.
+That keeps it out of any git working copy, so nobody can commit it by accident. It also keeps
+it out of Python's install directory after ``pip install``.
 
 Lookup order: ``--data-dir``, then the ``PACEMARK_DATA_DIR`` environment variable, then the
 OS default. Standard library only.
@@ -29,7 +29,7 @@ def default_data_dir(platform: Optional[str] = None, environ: Optional[Mapping[s
     if platform == "win32":
         appdata = env.get("APPDATA", "")
         return (Path(appdata) if appdata else home / "AppData" / "Roaming") / APP_NAME
-    # Linux and other POSIX systems: XDG base directory spec (relative values are ignored).
+    # Linux and other POSIX systems follow the XDG base directory spec. Relative values are ignored.
     xdg = env.get("XDG_DATA_HOME", "")
     base = Path(xdg) if xdg and Path(xdg).is_absolute() else home / ".local" / "share"
     return base / APP_NAME
@@ -48,14 +48,14 @@ def resolve_data_dir(cli: Optional[Union[str, Path]] = None, environ: Optional[M
 
 
 def has_data(folder: Path) -> bool:
-    """True if `folder` holds PaceMark data (an index or any assignment event log)."""
+    """True if `folder` holds PaceMark data, meaning an index or any assignment event log."""
     return (folder / "assignments.csv").is_file() or any(folder.glob("*/*_events.csv"))
 
 
 def legacy_data_notice(legacy: Path, chosen: Path) -> Optional[str]:
     """A one-line notice when the old in-repo ``./data`` folder holds data that is not in use.
 
-    Data is never moved automatically.
+    PaceMark never moves data itself.
     """
     try:
         if legacy.resolve() == chosen.resolve() or not legacy.is_dir() or not has_data(legacy):
@@ -69,7 +69,7 @@ def legacy_data_notice(legacy: Path, chosen: Path) -> Optional[str]:
 def nested_data_notice(chosen: Path) -> Optional[str]:
     """A notice when the data was moved as a ``data`` folder *into* the data folder.
 
-    PaceMark only reads assignments directly inside the data folder, so nested data is not seen.
+    PaceMark only reads assignments directly inside the data folder, so it doesn't find nested data.
     """
     nested = chosen / "data"
     try:

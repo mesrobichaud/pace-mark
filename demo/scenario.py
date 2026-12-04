@@ -1,11 +1,12 @@
 """Made-up marking histories for the browser demo.
 
-``build(store, seed, scenario, now_s)`` fills an empty Store with a believable history: a few
-completed assignments (so pace and history have data), sometimes another unfinished one, and the
-active assignment in the requested situation. Every event goes through ``Store.append_event``, so
-the engine validates the whole history exactly as it would for real marking.
+``build(store, seed, scenario, now_s)`` fills an empty Store with a believable history. It adds a
+few completed assignments so that pace and history have data, and sometimes another unfinished
+assignment. Last comes the active assignment, in the requested situation. Every event goes through
+``Store.append_event``, so the engine validates the whole history the same way it does for real
+marking.
 
-Nothing here is real data: courses, assignment names and group labels are invented.
+None of this is real data. The courses, assignment names and group labels are invented.
 """
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ MIN, HOUR, DAY = 60, 3600, 86400
 
 
 class Timeline:
-    """Events for one assignment on a virtual clock (seconds); written to the store at the end."""
+    """Events for one assignment on a virtual clock in seconds. They go to the store at the end."""
 
     def __init__(self, rng: random.Random, target_s: int, pace: float):
         self.rng, self.target, self.pace = rng, target_s, pace
@@ -59,7 +60,7 @@ class Timeline:
         return round(x)
 
     def run(self, active: float, interrupt: bool = True) -> None:
-        """Mark for `active` seconds, perhaps with one break or overhead part-way through."""
+        """Mark for `active` seconds, sometimes with one break or overhead part-way through."""
         r = self.rng.random() if interrupt else 1.0
         if r < 0.18:
             first = active * self.rng.uniform(0.2, 0.8)
@@ -119,9 +120,10 @@ def _pick(rng: random.Random, scenario: Optional[str]) -> str:
 
 
 def build(store: Store, seed: int, scenario: Optional[str] = None, now_s: float = 0.0) -> Dict[str, Any]:
-    """Fill `store` (which must be empty) and return what the page needs to know."""
-    # Every event is still validated and appended as usual; only the derived CSVs (reports,
-    # breaks, the assignment index) are written once at the end instead of after every event.
+    """Fill `store`, which must be empty, and return what the page needs to know."""
+    # Every event is still validated and appended as usual. Only the derived CSV files, for
+    # reports, breaks and the assignment index, are written once at the end instead of after
+    # every event.
     store._write_derived = lambda a: None  # type: ignore[method-assign]
     try:
         return _build(store, seed, scenario, now_s)
@@ -139,11 +141,11 @@ def _build(store: Store, seed: int, scenario: Optional[str], now_s: float) -> Di
     n_past = rng.choice([0, 1, 1, 2, 2, 3])
     first_no = rng.randint(1, 3)
 
-    # The active assignment's timeline is built first: its length decides where the past fits.
+    # Build the active assignment's timeline first. Its length decides where the past assignments go.
     target = rng.choice(TARGETS)
     n_total = rng.randint(16, 64)
     tl = Timeline(rng, target, rng.uniform(0.85, 1.15))
-    created_ago = 0.0  # set below: how long before the first event the assignment was created
+    created_ago = 0.0  # set below to how long before the first event the assignment was created
 
     if scenario == "fresh":
         created_ago = rng.uniform(1, 20) * MIN
@@ -190,7 +192,7 @@ def _build(store: Store, seed: int, scenario: Optional[str], now_s: float) -> Di
     shift = now_s - tl.t
     created_s = shift + (tl.events[0][0] if tl.events else tl.t) - created_ago
 
-    # Past assignments, newest first: each ended a few days before the next one was created.
+    # Past assignments, newest first. Each one ended a few days before the next one was created.
     end = created_s
     past: List[Tuple[str, int, int, Timeline, float]] = []
     for i in range(n_past):

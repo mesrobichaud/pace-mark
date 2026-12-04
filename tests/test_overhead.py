@@ -100,7 +100,7 @@ class Overhead(unittest.TestCase):
         a = log.replay()
         self.assertEqual(a.remaining, 0)
         self.assertAlmostEqual(a.on_task_total(log.now), 800 + 900)
-        self.assertEqual(a.overhead[0].during_report_index, 2)  # i.e. after report #1
+        self.assertEqual(a.overhead[0].during_report_index, 2)  # that is, after report 1
 
     def test_undo_reassigns_overhead_report(self):
         log = base().add(OVERHEAD_START).wait(60).add(OVERHEAD_END).add(REPORT_UNDONE)

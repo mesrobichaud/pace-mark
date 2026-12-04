@@ -1,14 +1,14 @@
 """The JSON API as a plain function, independent of any HTTP server.
 
-``server.py`` calls :func:`dispatch` for every ``/api/`` request. The browser demo (``demo/``)
+``server.py`` calls :func:`dispatch` for every ``/api/`` request. The browser demo in ``demo/``
 calls the same function from Pyodide, so both answer requests with the same code.
 
-API (all POST bodies are JSON; every success returns the full state unless noted):
+All POST bodies are JSON. Every successful call returns the full state unless noted otherwise.
 
   GET  /api/state                         -> state
   GET  /api/assignment?assignment_id=ID   -> {"snapshot": ...} for any assignment (read-only view)
   GET  /api/file?assignment_id=ID&table=T[&download=1]
-           T in events|reports|breaks (incl. overhead)|summary_md|summary_html ; or table=assignments (no id)
+           T in events|reports|breaks (including overhead)|summary_md|summary_html ; or table=assignments (no id)
   POST /api/assignments {name, course, n_total, target_s, ts_ms}
   POST /api/activate    {assignment_id | null}
   POST /api/event       {assignment_id, event_type, payload, ts_ms, uid}
@@ -17,7 +17,7 @@ API (all POST bodies are JSON; every success returns the full state unless noted
   POST /api/reveal      {assignment_id?}           open the folder in Finder/Explorer
   POST /api/import      {csv: "<events.csv text>"}
 
-Errors: HTTP 4xx with {"error": "..."}; 409 means the event was rejected by the engine.
+Errors return HTTP 4xx with {"error": "..."}. 409 means the engine rejected the event.
 """
 from __future__ import annotations
 
@@ -74,9 +74,9 @@ def build_state(store: Store) -> Dict[str, Any]:
 
 def dispatch(store: Store, method: str, raw_path: str, body: Optional[Dict[str, Any]] = None,
              reveal: Optional[Callable[[Path], None]] = None) -> Optional[Response]:
-    """Answer one API request. ``raw_path`` may include a query string; ``body`` is the parsed
-    JSON object of a POST. Returns None when the path is not part of the API (a static file).
-    ``reveal`` opens a folder for /api/reveal; without it that call is an error."""
+    """Answer one API request. ``raw_path`` may include a query string. ``body`` is the parsed
+    JSON object of a POST. Returns None when the path is not part of the API, for example a
+    static file. ``reveal`` opens a folder for /api/reveal. Without it, that call returns an error."""
     url = urlparse(raw_path)
     if not url.path.startswith("/api/"):
         return None

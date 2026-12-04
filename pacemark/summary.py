@@ -1,8 +1,8 @@
 """Assignment summary document (design doc §8) as Markdown and printable HTML.
 
 Every figure comes from ``engine.summary_stats`` so the summary always matches the
-engine (AC-8). This module only formats: it builds one list of content blocks and
-renders it twice, so both formats carry the same content in the same order. The
+engine (AC-8). This module only formats. It builds one list of content blocks and
+renders it twice, so both formats have the same content in the same order. The
 HTML version is a single self-contained file with inline CSS and inline SVG charts.
 """
 from __future__ import annotations
@@ -65,7 +65,7 @@ def _reason(r: str) -> str:
 
 
 def _balance(x: Optional[float]) -> str:
-    """Final balance as '+mm:ss ahead' / '−mm:ss behind' (§5.2)."""
+    """Final balance as '+mm:ss ahead' or '−mm:ss behind' (§5.2)."""
     if x is None:
         return DASH
     return ("+" + fmt_hms(abs(x)) + " ahead") if x >= 0 else (MINUS + fmt_hms(abs(x)) + " behind")
@@ -721,7 +721,7 @@ def _chart_histogram(st: Dict[str, Any]) -> str:
         out.append(f'<line x1="{_f(tx)}" x2="{_f(tx)}" y1="{MT}" y2="{base}" stroke="#ffffff" stroke-width="4" opacity="0.8"/>')
         out.append(f'<line x1="{_f(tx)}" x2="{_f(tx)}" y1="{MT}" y2="{base}" stroke="{INK}" stroke-width="2" '
                    f'stroke-dasharray="6 4"/>')
-        # spread labels: the lowest target labels to its left when there are several
+        # Spread out the labels. When there are several targets, the lowest one's label goes on its left.
         anchor = "end" if (len(targets) > 1 and j == 0) else "start"
         if anchor == "start" and tx > ML + PW - 90:
             anchor = "end"

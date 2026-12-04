@@ -52,7 +52,7 @@ class StoreTests(unittest.TestCase):
         for table in ("events", "reports", "breaks"):
             self.assertTrue((self.dir / aid / f"{aid}_{table}.csv").exists(), table)
         self.assertTrue((self.dir / "assignments.csv").exists())
-        self.assertNotEqual(self.make(), aid)  # same name, same day -> unique id
+        self.assertNotEqual(self.make(), aid)  # the same name on the same day still gets a unique id
 
     def test_persistence_across_restart(self):  # FR-17
         aid = self.make()
@@ -83,7 +83,7 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(new)
         self.assertEqual(len(restarted.assignments[aid].events), 2)
         self.store = restarted
-        a, _ = self.store.append_event(aid, engine.BREAK_START, {}, ts_ms=(T0 + 50) * MS)  # earlier -> clamped
+        a, _ = self.store.append_event(aid, engine.BREAK_START, {}, ts_ms=(T0 + 50) * MS)  # an earlier timestamp is clamped
         self.assertAlmostEqual(a.breaks[0].start_ts, T0 + 100, places=2)
 
     def test_reports_csv_columns_and_values(self):
@@ -144,7 +144,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(int(idx["n_total"]), 4)
         self.assertEqual(int(idx["active_s"]), 840 + 960 + 930 + 370)
         self.assertEqual(int(idx["break_s"]), 300)
-        self.assertEqual(int(idx["wall_s"]), 3401)  # session closes at completion; last second is no report's
+        self.assertEqual(int(idx["wall_s"]), 3401)  # the session closes at completion, and the last second belongs to no report
         self.assertTrue(idx["completed_ts"])
         md = (folder / f"{aid}_summary.md").read_text()
         self.assertIn("ENG 123 Lab 3", md)
@@ -208,7 +208,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(s, 409)
         self.assertIn("error", json.loads(d))
         s, d = self.req("POST", "/api/activate", {"assignment_id": None})
-        self.assertEqual(s, 409)  # session open -> must end first
+        self.assertEqual(s, 409)  # with a session open, it must end first
         s, d = self.req("GET", f"/api/file?assignment_id={aid}&table=events&download=1")
         self.assertEqual(s, 200)
         self.assertIn(b"SESSION_START", d)

@@ -155,7 +155,7 @@ class AcceptanceCriteria(unittest.TestCase):
     def test_ac10_elapsed_from_timestamps_not_ticks(self):
         log = three_reports()
         a = log.replay()
-        # 30 minutes later with no events (e.g. background tab): purely timestamp-derived
+        # 30 minutes later with no events, as in a background tab. Values come from timestamps alone.
         later = log.now + 1800
         self.assertAlmostEqual(a.t_cur(later), 1800.0)
         self.assertAlmostEqual(a.wall_total(later), 840 + 960 + 930 + 1800)

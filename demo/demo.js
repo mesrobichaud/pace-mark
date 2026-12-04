@@ -1,10 +1,11 @@
 /* PaceMark browser demo.
  *
- * Loaded just before app.js. It runs the app's own Python (engine, store, API) in this tab with
- * Pyodide and answers the page's /api/ requests from it, so app.js runs unchanged. Data lives in
- * Pyodide's in-memory file system: nothing is saved or sent, and a reload starts a new scenario.
+ * index.html loads this script just before app.js. It runs the app's Python engine, store and API
+ * in this tab with Pyodide, and answers the page's /api/ requests from that Python, so app.js runs
+ * unchanged. Data is kept in Pyodide's in-memory file system. Nothing is saved or sent, and a
+ * reload starts a new scenario.
  *
- * URL options: ?scenario=<name> picks the situation, ?seed=<n> repeats a particular history.
+ * URL options: ?scenario=<name> picks the situation, and ?seed=<n> repeats a history.
  */
 'use strict';
 
@@ -14,11 +15,11 @@
   const seed = /^\d+$/.test(params.get('seed') || '') ? Number(params.get('seed')) : Math.floor(Math.random() * 1e9);
   const wanted = params.get('scenario') || '';
 
-  // A fresh start on every load: forget the previous demo's cached state, queue and drafts.
-  // (The theme choice, pm.theme, is kept.)
+  // Start fresh on every load. Forget the previous demo's cached state, queue and drafts, but
+  // keep the theme choice, pm.theme.
   try {
     Object.keys(localStorage).filter((k) => k.startsWith('gpt.')).forEach((k) => localStorage.removeItem(k));
-  } catch (e) { /* storage blocked: nothing to clear */ }
+  } catch (e) { /* Storage is blocked, so there is nothing to clear. */ }
 
   let bridge = null;
   let ready = null; // set at the end, once everything boot() uses is defined
@@ -137,12 +138,12 @@
     pick.value = wanted in names ? wanted : '';
     pick.disabled = false;
 
-    // The app asks how to count time since the last event when it finds no recent heartbeat
-    // (the page was closed). Every scenario but "away" should look like a plain reload.
+    // The app asks how to count the time since the last event when it finds no recent heartbeat,
+    // which means the page was closed. Every scenario except "away" should look like a plain reload.
     if (info.heartbeat) {
       try {
         localStorage.setItem('gpt.alive', JSON.stringify({ assignment_id: info.assignment_id, ms: Date.now() }));
-      } catch (e) { /* storage blocked: the app shows the gap prompt instead */ }
+      } catch (e) { /* Storage is blocked, so the app shows the gap prompt instead. */ }
     }
     window.paceMarkDemo = { seed, ...info };
   }

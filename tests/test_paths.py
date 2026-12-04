@@ -1,4 +1,4 @@
-"""Data folder location (issue #4): OS app-data folder, never inside the code folder."""
+"""Data folder location (issue #4). It is the OS app data folder, never inside the code folder."""
 from __future__ import annotations
 
 import tempfile

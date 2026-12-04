@@ -1,8 +1,8 @@
-"""Glue between demo.js and the app's Python, running in Pyodide inside the browser tab.
+"""Connects demo.js to the app's Python, which runs in Pyodide inside the browser tab.
 
-The page's requests to /api/... are handed to :func:`handle`, which calls the same
-``pacemark.api.dispatch`` the real server uses. The data folder is Pyodide's in-memory file
-system, so everything disappears when the tab is closed or reloaded.
+demo.js passes the page's /api/ requests to :func:`handle`, which calls ``pacemark.api.dispatch``,
+the same function the real server uses. The data folder is in Pyodide's in-memory file system,
+so closing or reloading the tab deletes everything.
 """
 from __future__ import annotations
 
@@ -34,7 +34,8 @@ def handle(method: str, path: str, body_text: str = "") -> str:
     """Answer one request. Returns JSON: {status, ctype, headers, text}."""
     try:
         r = _answer(method, path, body_text)
-    except Exception as e:  # noqa: BLE001 - same last-resort guard as the real server
+    except Exception as e:  # noqa: BLE001
+        # The real server has the same last-resort catch.
         r = json_response({"error": f"{type(e).__name__}: {e}"}, 500)
     return json.dumps({"status": r.status, "ctype": r.ctype, "headers": r.headers,
                        "text": r.body.decode("utf-8")})

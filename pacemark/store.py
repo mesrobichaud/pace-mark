@@ -3,13 +3,13 @@
 Layout under the data directory:
 
     data/
-      settings.json                 UI settings + which assignment is active
+      settings.json                 UI settings and the active assignment
       assignments.csv               cumulative index, one row per assignment
       <assignment_id>/              assignment_id = YYYY-MM-DD_<slug>
         <assignment_id>_events.csv  canonical append-only event log
         <assignment_id>_reports.csv derived, rewritten after every event
         <assignment_id>_breaks.csv  derived, rewritten after every event (breaks and overhead)
-        <assignment_id>_summary.md  generated on completion (and on demand)
+        <assignment_id>_summary.md  generated on completion or on request
         <assignment_id>_summary.html
 """
 from __future__ import annotations
@@ -250,7 +250,7 @@ class Store:
             ev = {"event_id": len(a.events) + 1, "assignment_id": aid, "session_id": 0,
                   "timestamp": ms_to_iso(ts_ms), "event_type": event_type, "payload": payload or {}}
             # The uid set is in memory only. After a server restart, a retried event is an exact
-            # repeat of the last stored one (same client timestamp to the ms, type and payload).
+            # repeat of the last stored one, with the same client timestamp to the millisecond, type and payload.
             last = a.events[-1] if a.events else None
             if uid and last and (last["event_type"], last["timestamp"], last["payload"]) == \
                     (ev["event_type"], ev["timestamp"], ev["payload"]):
@@ -270,11 +270,12 @@ class Store:
             return trial, True
 
     def _try_summary(self, aid: str) -> None:
-        """Generate the summary; a failure must never undo or block an already-stored event."""
+        """Generate the summary. A failure here must never undo or block an event that is already stored."""
         try:
             self.write_summary(aid)
             self.summary_errors.pop(aid, None)
-        except Exception as e:  # noqa: BLE001 - surfaced to the UI via state.summary_errors
+        except Exception as e:  # noqa: BLE001
+            # The UI shows the error through state.summary_errors.
             self.summary_errors[aid] = f"{type(e).__name__}: {e}"
 
     def _append_event_row(self, aid: str, ev: Dict[str, Any], header: bool) -> None:
@@ -306,7 +307,7 @@ class Store:
             return p_md, p_html
 
     def import_events(self, text: str) -> Assignment:
-        """Import an events.csv exported from another machine (or a backup)."""
+        """Import an events.csv exported from another machine or saved as a backup."""
         with self.lock:
             events = parse_events_csv(text)
             if not events:

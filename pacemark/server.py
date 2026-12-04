@@ -1,7 +1,8 @@
-"""Local HTTP server (stdlib only). Binds to 127.0.0.1; serves the UI and the JSON API.
+"""Local HTTP server, using only the standard library. It listens on 127.0.0.1 and serves the UI
+and the JSON API.
 
-The API itself is in ``api.py``; this module adds only HTTP: the host check, JSON body parsing,
-static files and opening folders.
+The API itself is in ``api.py``. This module adds only the HTTP parts: the host check, JSON body
+parsing, static files and opening folders.
 """
 from __future__ import annotations
 
@@ -44,13 +45,13 @@ def make_handler(store: Store):
             self._send(status, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
 
         def _check_host(self) -> None:
-            # Defend against DNS rebinding: only accept requests addressed to localhost.
+            # Accept only requests addressed to localhost. This blocks DNS rebinding attacks.
             host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
             if host not in ("127.0.0.1", "localhost", "::1"):
                 raise ApiError(403, "Forbidden host")
 
         def _body(self) -> Dict[str, Any]:
-            # Requiring JSON forces a CORS preflight for cross-origin pages, which we never answer.
+            # Requiring JSON forces a CORS preflight for cross-origin pages, which this server never answers.
             if not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 raise ApiError(415, "Content-Type must be application/json")
             n = int(self.headers.get("Content-Length") or 0)
@@ -70,7 +71,7 @@ def make_handler(store: Store):
                 fn()
             except ApiError as e:
                 self._json({"error": str(e)}, e.status)
-            except Exception as e:  # pragma: no cover - last-resort guard
+            except Exception as e:  # pragma: no cover, last-resort catch
                 self._json({"error": f"{type(e).__name__}: {e}"}, 500)
 
         # ---- routing

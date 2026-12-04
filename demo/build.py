@@ -3,9 +3,9 @@
 
     python3 demo/build.py [OUT_DIR]      # default: _site
 
-Copies the app's page (pacemark/static), adds the demo shim (demo.js, demo.css), and bundles
-the Python that runs in the browser (pacemark/*.py plus demo/scenario.py and demo/bridge.py)
-into py-bundle.json. Serve OUT_DIR with any static web server, e.g.
+Copies the app's page from pacemark/static and adds demo.js and demo.css. Bundles the Python
+that runs in the browser, pacemark/*.py plus demo/scenario.py and demo/bridge.py, into
+py-bundle.json. Serve OUT_DIR with any static web server, for example:
 
     python3 -m http.server -d _site 8000
 """
