@@ -1,11 +1,11 @@
-"""Data folder location (issue #4): OS app-data folder, never inside the code folder."""
+"""Data folder location (issue #4). It is the OS app data folder, never inside the code folder."""
 from __future__ import annotations
 
 import tempfile
 import unittest
 from pathlib import Path, PureWindowsPath
 
-from pacemarker.paths import (
+from pacemark.paths import (
     APP_NAME, ENV_VAR, default_data_dir, has_data, legacy_data_notice, nested_data_notice,
     resolve_data_dir,
 )
@@ -20,7 +20,7 @@ class DefaultDataDir(unittest.TestCase):
 
     def test_windows_appdata(self):
         got = default_data_dir("win32", {"APPDATA": r"C:\Users\u\AppData\Roaming"}, HOME)
-        self.assertEqual(PureWindowsPath(str(got)), PureWindowsPath(r"C:\Users\u\AppData\Roaming\PaceMarker"))
+        self.assertEqual(PureWindowsPath(str(got)), PureWindowsPath(r"C:\Users\u\AppData\Roaming\PaceMark"))
 
     def test_windows_without_appdata(self):
         self.assertEqual(default_data_dir("win32", {}, HOME), HOME / "AppData" / "Roaming" / APP_NAME)

@@ -1,5 +1,5 @@
-/* Pace Marker: Apple-style layout with the Graphite palette.
-   Light by default; dark follows the OS unless Settings → Appearance forces one (data-theme on <html>). */
+/* PaceMark: Apple-style layout with the Graphite palette.
+   Light by default. Dark follows the OS unless the Appearance setting picks a theme, which sets data-theme on <html>. */
 
 :root {
   --bg: #f2f2f7;
@@ -114,7 +114,7 @@ a { color: var(--text); }
   padding: 16px 16px 40px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 28px;
 }
 .loading { padding: 40px; text-align: center; color: var(--muted); }
 
@@ -249,7 +249,7 @@ legend + * { clear: both; }
 .current-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: center; }
 .current-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
-/* Progress ring: fills toward the target; the timer sits inside and scales with the ring. */
+/* Progress ring. It fills toward the target, and the timer inside it scales with the ring. */
 .ring { position: relative; width: clamp(220px, 26vw, 280px); aspect-ratio: 1; container-type: inline-size; }
 .ring svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); }
 .ring-track { stroke: var(--fill); }
@@ -319,7 +319,7 @@ legend + * { clear: both; }
 .counts, .timeleft { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stat { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 13px 15px; min-width: 0; display: flex; flex-direction: column; }
 .stat-k { font-size: .82rem; color: var(--muted); font-weight: 500; }
-/* Values wrap only at spaces (e.g. an ETA with a weekday), never mid-number. */
+/* Values wrap only at spaces, such as in an ETA with a weekday, never mid-number. */
 .stat-v { font-size: 1.75rem; font-weight: 600; line-height: 1.2; margin-top: 2px; overflow: hidden; }
 .stat-v small { font-size: .62em; color: var(--muted); font-weight: 500; }
 .stat-n { font-size: .8rem; color: var(--muted); min-height: 1.2em; }
@@ -329,7 +329,21 @@ legend + * { clear: both; }
 .neg { color: var(--bad); }
 
 /* ---------------------------------------------------------------- grouped lists (Performance, Elapsed) */
-.groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+/* The two columns share rows for the heading, list and footnote through subgrid, so the bottoms of
+   the lists line up. contain: size stops Elapsed adding to its row's height, so it takes
+   Performance's height and scrolls. */
+.groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto auto; gap: 0 18px; }
+.group { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; min-width: 0; }
+.group-scroll .group-list {
+  contain: size; overflow-y: auto; overscroll-behavior: contain;
+  /* A shadow at the bottom while there's more to scroll. The solid "cover" scrolls with the
+     content and hides the shadow at the end. */
+  background:
+    linear-gradient(var(--surface), var(--surface)) 0 100% / 100% 14px no-repeat local,
+    radial-gradient(farthest-side at 50% 100%, color-mix(in srgb, var(--text) 16%, transparent), transparent) 0 100% / 100% 12px no-repeat scroll,
+    var(--surface);
+}
+.group-scroll .group-list:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .group > h2 { margin: 0 0 6px 16px; font-size: .85rem; font-weight: 600; color: var(--muted); }
 .group-list { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
 .group-foot { margin: 6px 16px 0; font-size: .78rem; color: var(--muted); }
@@ -364,7 +378,7 @@ legend + * { clear: both; }
 .kind-overhead { color: var(--overhead); background: color-mix(in srgb, var(--overhead) 14%, transparent); }
 .tag { font-size: .72rem; font-weight: 600; color: var(--muted); background: var(--fill); padding: 1px 7px; border-radius: 6px; margin-left: 6px; }
 
-/* ---------------------------------------------------------------- footer + popover */
+/* ---------------------------------------------------------------- footer and popover */
 .footer { display: flex; gap: 10px; justify-content: center; align-items: center; flex-wrap: wrap; }
 .footer .btn { min-height: 38px; border-radius: 999px; padding: 7px 18px; }
 .popover-wrap { position: relative; }
@@ -380,7 +394,7 @@ legend + * { clear: both; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; font-size: .8rem; color: var(--muted); }
 kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--sep); border-radius: 5px; background: var(--surface); color: var(--text); box-shadow: 0 1px 0 var(--sep); }
 
-/* ---------------------------------------------------------------- modals + toasts */
+/* ---------------------------------------------------------------- modals and toasts */
 .modal {
   border: 0; border-radius: 18px; padding: 20px 22px;
   background: var(--surface); color: var(--text);
@@ -403,15 +417,21 @@ kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--s
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* ---------------------------------------------------------------- responsive */
+@media (max-width: 1100px) {
+  .lists { grid-template-columns: minmax(0, 1fr); } /* the reports table needs about 500px */
+}
 @media (max-width: 900px) {
-  .stats, .groups, .lists { grid-template-columns: minmax(0, 1fr); }
+  .stats { grid-template-columns: minmax(0, 1fr); }
+  .groups { display: flex; flex-direction: column; gap: 18px; }
+  .group { display: block; }
+  .group-scroll .group-list { contain: none; overflow: hidden; } /* stacked: show every row */
 }
 @media (max-width: 760px) {
   .current-grid { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 18px; }
   .current-main { width: 100%; }
 }
 @media (max-width: 560px) {
-  .screen { padding: 12px 12px 32px; gap: 14px; }
+  .screen { padding: 12px 12px 32px; gap: 24px; }
   .topbar { margin-top: -12px; }
   .crumb span { display: none; }
   .card { padding: 14px; }

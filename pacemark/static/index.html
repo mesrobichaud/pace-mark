@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Pace Marker</title>
+<title>PaceMark</title>
 <link rel="icon" href="data:,">
 <script>try { var t = JSON.parse(localStorage.getItem("pm.theme")); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <link rel="stylesheet" href="style.css">
@@ -13,11 +13,11 @@
 
 <div id="offline-banner" class="banner banner-offline" role="alert" hidden></div>
 
-<!-- ================================================================ ASSIGNMENT LIST / SETUP -->
+<!-- ================================================================ ASSIGNMENT LIST AND SETUP -->
 <main id="screen-list" class="screen" hidden>
   <header class="topbar">
     <div class="topbar-title">
-      <h1>Pace Marker</h1>
+      <h1>PaceMark</h1>
       <div class="muted small" id="list-subtitle"></div>
     </div>
     <div class="topbar-actions">
@@ -195,9 +195,9 @@
       </div>
       <p class="group-foot">Mean time over or under target per report. Report time only.</p>
     </div>
-    <div class="group">
+    <div class="group group-scroll">
       <h2>Elapsed</h2>
-      <div class="group-list">
+      <div class="group-list" tabindex="0" aria-label="Elapsed times (scrollable)">
         <div class="cell"><span class="glyph" aria-hidden="true">W</span><div class="cell-main"><span class="cell-k">Wall</span><span class="cell-n">all sessions</span></div><span class="cell-v" id="e-wall"></span></div>
         <div class="cell"><span class="glyph g-ontask" aria-hidden="true">T</span><div class="cell-main"><span class="cell-k">On task</span><span class="cell-n">reports + overhead</span></div><span class="cell-v" id="e-ontask"></span></div>
         <div class="cell"><span class="glyph g-active" aria-hidden="true">A</span><div class="cell-main"><span class="cell-k">Active</span><span class="cell-n">report time only</span></div><span class="cell-v" id="e-active"></span></div>

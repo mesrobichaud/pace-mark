@@ -1,8 +1,8 @@
 """Event-sourced engine (design doc §5, §7).
 
 The append-only event log is the only stored truth. ``Assignment.replay(events)``
-rebuilds every derived quantity (reports, breaks, sessions, balances, statistics)
-from it, so undo, crash recovery and target changes are deterministic.
+rebuilds everything else from it: reports, breaks, sessions, balances and statistics.
+So undo, crash recovery and target changes always give the same result.
 
 An event is a dict with the ``events.csv`` columns:
     event_id (int), assignment_id (str), session_id (int), timestamp (ISO str),
@@ -45,12 +45,12 @@ GAP_CLASSES = ("active", "break", "overhead", "session_end")
 IDLE, RUNNING, ON_BREAK, ON_OVERHEAD, COMPLETED = "idle", "running", "break", "overhead", "completed"
 BREAK, OVERHEAD = "break", "overhead"  # Segment kinds
 
-# Tolerance for timestamp ordering (ISO strings carry millisecond precision).
+# Tolerance for timestamp ordering. ISO strings carry millisecond precision.
 _EPS = 0.0015
 
 
 class EventError(ValueError):
-    """An event that is invalid in the current state (rejected, never stored)."""
+    """An event that is invalid in the current state. The engine rejects it and never stores it."""
 
 
 def iround(x: float) -> int:
@@ -108,7 +108,7 @@ class Report:
 
 @dataclass
 class Break:
-    """A paused segment of a session: a break (not counted), or overhead (marking work on no report)."""
+    """A paused segment of a session. A break is not counted. Overhead is marking work on no report."""
     index: int
     session_id: int
     start_ts: float
@@ -116,7 +116,7 @@ class Break:
     during_report_index: int
     reason: str = ""
     note: str = ""
-    source: str = "user"  # "user" or "gap" (created by GAP_CLASSIFIED)
+    source: str = "user"  # "user", or "gap" when GAP_CLASSIFIED created it
     kind: str = BREAK
 
     def duration(self, now: Optional[float] = None) -> float:
@@ -153,7 +153,7 @@ class Session:
 class Current:
     """The in-progress report interval."""
     index: int
-    start_ts: Optional[float] = None   # set at the first boundary (session start / previous finish)
+    start_ts: Optional[float] = None   # set at the first boundary, a session start or the previous finish
     active_exact: float = 0.0          # active seconds accrued up to `mark`
     mark: Optional[float] = None       # when running: timestamp from which active time accrues
     break_s_within: float = 0.0
@@ -241,10 +241,10 @@ class Assignment:
 
     @property
     def in_progress(self) -> bool:
-        """A report is in progress (there is something left to grade and timing has begun)."""
+        """A report is in progress. There is something left to grade and timing has begun."""
         return self.remaining > 0 and self.cur.start_ts is not None
 
-    # ---- live quantities at time `now` (epoch seconds)
+    # ---- live quantities at time `now`, in epoch seconds
 
     def t_cur(self, now: float) -> float:
         t = self.cur.active_exact
@@ -545,12 +545,12 @@ class Assignment:
                 self._segment(BREAK, gs, ts, reason, note, source="gap")
                 self.cur.break_s_within += ts - gs
                 self.cur.mark = ts
-            elif self.status == ON_OVERHEAD:  # away during overhead: record the break, then resume overhead
+            elif self.status == ON_OVERHEAD:  # away during overhead, so record the break, then resume overhead
                 o = self._close_overhead(gs)
                 self._segment(BREAK, gs, ts, reason, note, source="gap")
                 self.cur.break_s_within += ts - gs
                 self._segment(OVERHEAD, ts, None, o.reason, o.note)
-            # ON_BREAK: the break simply continues.
+            # ON_BREAK: the break continues.
         elif cls == "overhead":
             if self.status in (RUNNING, ON_BREAK):  # the gap was overhead work; then resume the report
                 if self.status == RUNNING:
@@ -560,7 +560,7 @@ class Assignment:
                 self._segment(OVERHEAD, gs, ts, str(p.get("reason", "") or ""), note, source="gap")
                 self.cur.mark = ts
                 self.status = RUNNING
-            # ON_OVERHEAD: the overhead simply continues.
+            # ON_OVERHEAD: the overhead continues.
         else:  # session_end at the last event
             self._end_session(gs)
 
@@ -577,7 +577,7 @@ class Assignment:
     # ---- snapshot for the browser
 
     def snapshot(self, now: float, history: Optional[List[Report]] = None) -> Dict[str, Any]:
-        """Everything the UI needs; the browser extrapolates live values from the *_ms anchors."""
+        """Everything the UI needs. The browser works out live values from the *_ms anchors."""
         ob, oo, os_ = self.open_break, self.open_overhead, self.open_session
         closed_wall = sum(s.wall() for s in self.sessions if s.end_ts is not None)
         closed_break = sum(b.duration() for b in self.breaks if b.end_ts is not None)
@@ -675,10 +675,10 @@ def duration_stats(values: List[float]) -> Dict[str, Any]:
 
 
 def overhead_share(assignments: Iterable[Assignment]) -> Dict[str, Any]:
-    """Pooled overhead / on-task time across assignments that recorded overhead.
+    """Overhead divided by on-task time, pooled across assignments that recorded overhead.
 
-    Assignments without any overhead are skipped: most predate overhead tracking, and pooling
-    them would pull the historical share towards zero.
+    Assignments without any overhead are skipped. Most of them predate overhead tracking, and
+    including them would pull the historical share towards zero.
     """
     oh = on_task = 0.0
     n = 0
@@ -696,7 +696,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
                   history_assignments: Optional[List[Assignment]] = None) -> Dict[str, Any]:
     """All figures for the completion summary (§5.5, §8). `history` excludes `a` itself.
 
-    `history_assignments` (other completed assignments) feeds the historical overhead share.
+    `history_assignments`, the other completed assignments, gives the historical overhead share.
     """
     history = [r for r in (history or []) if r.assignment_id != a.id]
     hist_a = [x for x in (history_assignments or []) if x.id != a.id]
@@ -738,7 +738,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
     diff_pct = (dev_a["mean_dev_pct"] - dev_h["mean_dev_pct"]
                 if dev_a["mean_dev_pct"] is not None and dev_h["mean_dev_pct"] is not None else None)
 
-    # cumulative balance by report index (for charts)
+    # cumulative balance by report index, for the charts
     cum, cum_balance = 0, []
     for r in a.reports:
         cum += r.target_s - r.active_s

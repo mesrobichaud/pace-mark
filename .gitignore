@@ -1,16 +1,22 @@
-# Marking data (could contain student info — never commit, NFR-4)
+# Marking data can contain student information. Never commit it (NFR-4).
 data/
 
 # Python
 __pycache__/
 *.py[cod]
 .venv/
+build/
+dist/
+*.egg-info/
 
-# OS / editor
+# OS and editor files
 .DS_Store
 .vscode/
 *.swp
 
-# Design documents are kept locally, not in the repo
+# Design documents stay local, out of the repo
 proposed-design.md
 design-v*.md
+
+# Built demo site (python3 demo/build.py)
+_site/

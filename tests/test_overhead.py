@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import unittest
 
-from pacemarker.engine import (
+from pacemark.engine import (
     ASSIGNMENT_COMPLETED, BREAK_END, BREAK_START, GAP_CLASSIFIED, OVERHEAD_END, OVERHEAD_START,
     REPORT_FINISHED, REPORT_UNDONE, SESSION_END, SESSION_START, EventError, deviation_stats,
     summary_stats,
@@ -100,7 +100,7 @@ class Overhead(unittest.TestCase):
         a = log.replay()
         self.assertEqual(a.remaining, 0)
         self.assertAlmostEqual(a.on_task_total(log.now), 800 + 900)
-        self.assertEqual(a.overhead[0].during_report_index, 2)  # i.e. after report #1
+        self.assertEqual(a.overhead[0].during_report_index, 2)  # that is, after report 1
 
     def test_undo_reassigns_overhead_report(self):
         log = base().add(OVERHEAD_START).wait(60).add(OVERHEAD_END).add(REPORT_UNDONE)

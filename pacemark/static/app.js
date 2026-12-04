@@ -1,15 +1,15 @@
-/* Pace Marker: browser UI.
+/* PaceMark: browser UI.
  *
- * The server is the only source of derived values. Every POST returns the full state; between
- * events, live values are extrapolated from the snapshot's *_ms anchors with the wall clock
- * (never by counting ticks, NFR-1). Events are queued in localStorage first and POSTed in
- * order (FR-17 / NFR-3); queued events are applied optimistically so Finish/Pause respond
- * immediately (NFR-5) even while the server is unreachable.
+ * The server computes every derived value, and every POST returns the full state. Between events,
+ * the page works out live values from the snapshot's *_ms anchors and the wall clock, never by
+ * counting ticks (NFR-1). The page queues events in localStorage first and POSTs them in order
+ * (FR-17, NFR-3). It applies queued events to its own copy of the state straight away, so Finish
+ * and Pause respond at once even while the server is unreachable (NFR-5).
  */
 'use strict';
 
 (() => {
-  // ------------------------------------------------------------------ constants & helpers
+  // ------------------------------------------------------------------ constants and helpers
   const LS_QUEUE = 'gpt.queue';
   const LS_ALIVE = 'gpt.alive';
   const LS_STATE = 'gpt.state';
@@ -50,7 +50,7 @@
   }
   const p2 = (n) => String(n).padStart(2, '0');
 
-  /** Seconds -> mm:ss or h:mm:ss (magnitude only). `floor` for running clocks. */
+  /** Format seconds as mm:ss or h:mm:ss, ignoring the sign. Use `floor` for running clocks. */
   function hms(sec, floor) {
     let s = Math.abs(Number(sec) || 0);
     s = floor ? Math.floor(s + 1e-6) : Math.round(s);
@@ -66,7 +66,7 @@
   }
   function pctSigned(p) {
     const v = Math.abs(p) < 0.05 ? 0 : p;
-    return (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(1) + '\u00a0%'; // non-breaking: never wrap as "28.4" / "%"
+    return (v > 0 ? '+' : v < 0 ? MINUS : '') + Math.abs(v).toFixed(1) + '\u00a0%'; // a non-breaking space, so "28.4" and "%" never wrap onto separate lines
   }
   function clock(ms) {
     return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -82,7 +82,7 @@
     const ms = Date.parse(iso);
     return Number.isFinite(ms) ? new Date(ms).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '';
   }
-  /** Epoch ms -> ISO 8601 with local offset (Python 3.8+ fromisoformat-compatible; no "Z"). */
+  /** Format epoch ms as ISO 8601 with the local offset and no "Z", which Python 3.8 fromisoformat accepts. */
   function isoLocal(ms) {
     const d = new Date(Math.floor(ms));
     const off = -d.getTimezoneOffset();
@@ -91,7 +91,7 @@
       `${p2(d.getMinutes())}:${p2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}` +
       `${off >= 0 ? '+' : '-'}${p2(Math.floor(ao / 60))}:${p2(ao % 60)}`;
   }
-  /** "15", "15:00", "1:05:00" -> seconds, or NaN. */
+  /** Parse "15", "15:00" or "1:05:00" into seconds, or NaN. */
   function parseDuration(text) {
     const t = String(text || '').trim();
     if (!/^\d{1,4}(:\d{1,2}){0,2}$/.test(t)) return NaN;
@@ -124,7 +124,7 @@
     `/api/file?assignment_id=${encodeURIComponent(id)}&table=${table}${download ? '&download=1' : ''}`;
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
-  // ------------------------------------------------------------------ clock (skew-corrected)
+  // ------------------------------------------------------------------ clock, corrected for server skew
   let offset = 0; // server clock minus local clock, ms
   const now = () => Date.now() + offset;
 
@@ -161,7 +161,7 @@
     const brk = a.closed.break_s + breakCur;
     const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
     const ovh = a.closed.overhead_s + ohCur;
-    // Time after the last report when r = 0 belongs to no report; it is not counted (matches summary).
+    // When r = 0, time after the last report belongs to no report and is not counted. The summary does the same.
     const active = a.closed.active_finished_s + (a.in_progress ? tcur : 0);
     const onTask = active + ovh;
     const over = Math.max(0, tcur - a.target_s);
@@ -346,7 +346,7 @@
         a.completed_ts = isoLocal(t);
         break;
       default:
-        return; // GAP_CLASSIFIED etc.: wait for the server
+        return; // GAP_CLASSIFIED and the rest wait for the server
     }
     a.in_progress = a.remaining > 0 && a.current.started;
     a.last_event = { event_id: null, event_type: ev.event_type, timestamp: isoLocal(t), ts_ms: t };
@@ -380,7 +380,7 @@
     recomputeView();
   }
 
-  /** POST JSON. Accepts the returned state unless `defer` (the caller then calls r.accept()). */
+  /** POST JSON and accept the returned state. With `defer`, the caller calls r.accept() instead. */
   async function apiPost(path, body, defer) {
     const t0 = Date.now();
     const res = await fetch(path, {
@@ -394,7 +394,7 @@
     return { ok: res.ok, status: res.status, body: json, accept };
   }
 
-  /** POST for non-event calls; reports errors in a toast and returns the result or null. */
+  /** POST for calls that aren't events. Shows errors in a toast and returns the result or null. */
   async function apiCall(path, body, okMsg) {
     try {
       const r = await apiPost(path, body);
@@ -598,7 +598,7 @@
     }
   }
 
-  // ------------------------------------------------------------------ break / overhead drafts (reason chosen while open)
+  // ------------------------------------------------------------------ break and overhead drafts, with the reason picked while open
   const SEG = {
     break: { ls: LS_BREAK, open: 'open_break' },
     overhead: { ls: LS_OVERHEAD, open: 'open_overhead' },
@@ -692,7 +692,7 @@
     writeHeartbeat();
   }
 
-  // ------------------------------------------------------------------ audio cue & wake lock
+  // ------------------------------------------------------------------ audio cue and wake lock
   let audioCtx = null;
   // Browsers allow sound only after a user gesture; call this from one. `force` skips the setting check.
   function ensureAudio(force) {
@@ -742,7 +742,7 @@
         await wl.release();
       }
     } catch (e) {
-      /* fail silently (NFR-6 is optional) */
+      /* NFR-6 is optional, so do nothing */
     } finally {
       wakeBusy = false;
     }
@@ -832,7 +832,7 @@
     }).join('') : '<p class="empty">No completed assignments yet.</p>';
   }
 
-  // ---- tracker (structure; changes only on state change)
+  // ---- tracker structure, which changes only when the state changes
   function renderTracker() {
     const a = view;
     const st = a.status;
@@ -893,7 +893,7 @@
       $('btn-start').textContent = 'Start Session';
     }
 
-    // label draft survives reloads
+    // the label draft is kept across reloads
     const ld = lsGet(LS_LABEL, null);
     const li = $('label-input');
     if (document.activeElement !== li && !li.value && ld && ld.id === a.id && ld.index === a.current.index) li.value = ld.text || '';
@@ -1036,7 +1036,7 @@
 
   function renderLive() {
     if (!server || !view || screen === 'list') {
-      document.title = 'Pace Marker';
+      document.title = 'PaceMark';
       return;
     }
     const a = view;
@@ -1108,8 +1108,8 @@
     setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
     setVal('s-balance-n', bal > 0 ? 'ahead of target' : bal < 0 ? 'behind target' : 'on target');
 
-    // Mean active time of this session's finished, non-excluded reports. Session-only on purpose: the
-    // whole-assignment mean already appears as the pace under Projected left.
+    // Mean active time of this session's finished, non-excluded reports. It covers the session only,
+    // because the mean for the whole assignment already appears as the pace under Projected left.
     const sessReports = a.reports.filter((r) => r.session_id === a.stats.session_id);
     const counted = sessReports.filter((r) => !r.excluded);
     const nx = sessReports.length - counted.length;
@@ -1128,7 +1128,7 @@
     $('s-proj-n').title = basis;
     setVal('s-eta', allDone || st === 'completed' ? '—' : clockWithDay(L.eta));
 
-    // --- deviation & elapsed (server-derived statistics)
+    // --- deviation and elapsed, from the server's statistics
     devCell('d-session', a.stats.session, false);
     devCell('d-assign', a.stats.assignment, false);
     devCell('d-hist', a.stats.historical, true);
@@ -1169,7 +1169,7 @@
     if (st === 'running') checkCue(a, L.tcur);
   }
 
-  // ------------------------------------------------------------------ tick (cosmetic refresh, sleep detection, heartbeat)
+  // ------------------------------------------------------------------ tick: refresh the display, detect sleep, write the heartbeat
   function tick() {
     const wall = Date.now();
     const jump = wall - lastTick;
@@ -1212,7 +1212,7 @@
     if (primary) primary.focus();
   }
 
-  // ------------------------------------------------------------------ appearance (per browser; issue #7)
+  // ------------------------------------------------------------------ appearance, stored per browser (issue #7)
   function themeChoice() {
     const t = lsGet(LS_THEME, 'system');
     return t === 'light' || t === 'dark' ? t : 'system';
@@ -1389,7 +1389,7 @@
 
   function onKeyDown(e) {
     ensureAudio();
-    if (dialogOpen()) return; // dialogs use native keys (Esc closes; the gap dialog cannot be dismissed)
+    if (dialogOpen()) return; // Dialogs use the browser's own keys. Esc closes them, except the gap dialog, which can't be dismissed.
     if (screen !== 'tracker' || !view || $('screen-tracker').hidden) return;
     const tgt = e.target;
 
@@ -1420,7 +1420,7 @@
       return;
     }
     if (e.key === ' ' || e.key === 'Enter') {
-      e.preventDefault(); // also stops a focused button from being "clicked" (no double trigger)
+      e.preventDefault(); // also stops a focused button from being "clicked" a second time
       if (e.repeat) return;
       if (view.status === 'idle') doStart();
       else doFinish();
@@ -1450,7 +1450,7 @@
   }
 
   function onKeyUp(e) {
-    // Buttons fire click on Space keyup; we already handled Space on keydown.
+    // Buttons fire click on Space keyup, and the keydown handler has already handled Space.
     if (e.key === ' ' && !dialogOpen() && !isTextField(e.target) && screen === 'tracker') e.preventDefault();
   }
 
@@ -1471,7 +1471,7 @@
 
   function bind() {
     document.addEventListener('keydown', onKeyDown);
-    // Browsers allow sound only after a user gesture: unlock on clicks/taps too, not just keys.
+    // Browsers allow sound only after a user gesture, so unlock audio on clicks and taps as well as keys.
     document.addEventListener('pointerdown', () => ensureAudio(), true);
     $('btn-test-beep').addEventListener('click', () => { ensureAudio(true); beep(); });
     document.addEventListener('keyup', onKeyUp);
@@ -1573,8 +1573,8 @@
       if (inp && editingIdx != null && inp.isConnected) commitLabelEdit(inp, true);
     });
 
-    // dialogs: the gap dialog must be answered; others close on backdrop click
-    // Chrome's close-watcher may ignore preventDefault on `cancel`, so also re-open on close while unanswered.
+    // The gap dialog must be answered. Other dialogs close on a backdrop click.
+    // Chrome's close-watcher may ignore preventDefault on `cancel`, so the gap dialog also reopens on close while unanswered.
     const gapDlg = $('dlg-gap');
     gapDlg.addEventListener('cancel', (e) => e.preventDefault());
     gapDlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });

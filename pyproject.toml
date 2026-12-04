@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pacemark"
+dynamic = ["version"]
+description = "Time a batch of reports against a time target per report while you grade."
+readme = "README.md"
+license = { text = "AGPL-3.0-or-later" }
+requires-python = ">=3.8"
+dependencies = []
+classifiers = [
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Environment :: Web Environment",
+    "Intended Audience :: Education",
+]
+
+[project.urls]
+Repository = "https://github.com/mesrobichaud/pace-mark"
+
+[project.scripts]
+pacemark = "pacemark.__main__:main"
+
+[tool.setuptools]
+packages = ["pacemark"]
+
+[tool.setuptools.package-data]
+pacemark = ["static/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "pacemark.__version__" }

@@ -10,7 +10,7 @@ def now_ms() -> int:
 
 
 def ms_to_iso(ms: float) -> str:
-    """Epoch milliseconds -> ISO 8601 with local offset, millisecond precision."""
+    """Format epoch milliseconds as ISO 8601 with the local offset, to the millisecond."""
     return datetime.fromtimestamp(ms / 1000.0).astimezone().isoformat(timespec="milliseconds")
 
 
@@ -19,7 +19,7 @@ def s_to_iso(s: float | None) -> str:
 
 
 def iso_to_s(iso: str) -> float:
-    """ISO 8601 (with offset) -> epoch seconds (float)."""
+    """Parse ISO 8601 with an offset into epoch seconds, as a float."""
     iso = iso.strip()
     if iso.endswith(("Z", "z")):  # fromisoformat only accepts "Z" from Python 3.11
         iso = iso[:-1] + "+00:00"
@@ -34,7 +34,7 @@ def local_date(s: float) -> str:
 
 
 def fmt_hms(seconds: float | None, signed: bool = False) -> str:
-    """Seconds -> h:mm:ss (or mm:ss when under an hour). Optional sign prefix."""
+    """Format seconds as h:mm:ss, or mm:ss when under an hour, with an optional sign."""
     if seconds is None:
         return "—"
     neg = seconds < 0

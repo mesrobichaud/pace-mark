@@ -3,8 +3,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from pacemarker.engine import ASSIGNMENT_CREATED, Assignment
-from pacemarker.timeutil import ms_to_iso
+from pacemark.engine import ASSIGNMENT_CREATED, Assignment
+from pacemark.timeutil import ms_to_iso
 
 T0 = 1_800_000_000.0  # fixed epoch seconds (2027-01-15) so tests are deterministic
 
