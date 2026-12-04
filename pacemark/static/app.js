@@ -1584,6 +1584,10 @@
       const d = $(id);
       d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
     }
+    // Preview the appearance while Settings is open. Closing the dialog reapplies the stored choice,
+    // which undoes the preview unless Save stored it first.
+    $('form-settings').addEventListener('change', (e) => { if (e.target.name === 'theme') applyTheme(e.target.value); });
+    $('dlg-settings').addEventListener('close', () => applyTheme(themeChoice()));
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
