@@ -9,7 +9,7 @@ Requires base Python 3.8 or later.
 **With pipx.** This gives you a `pacemark` command you can run from any folder.
 
 ```bash
-pipx install git+https://github.com/mesrobichaud/pace-marker.git
+pipx install git+https://github.com/mesrobichaud/pace-mark.git
 pacemark
 ```
 
@@ -18,8 +18,8 @@ To update, run `pipx upgrade pacemark`.
 **With git.** 
 
 ```bash
-git clone https://github.com/mesrobichaud/pace-marker.git
-cd pace-marker
+git clone https://github.com/mesrobichaud/pace-mark.git
+cd pace-mark
 python3 grader.py
 ```
 
@@ -76,20 +76,20 @@ gap when you come back.
 
 ## Data
 
-Pace Marker stores everything as plain CSV in a data folder outside the code folder, in your
+PaceMark stores everything as plain CSV in a data folder outside the code folder, in your
 operating system's per-user app data location:
 
 | OS | Data folder |
 |---|---|
-| macOS | `~/Library/Application Support/PaceMarker` |
-| Windows | `%APPDATA%\PaceMarker` |
-| Linux and others | `$XDG_DATA_HOME/PaceMarker`, or `~/.local/share/PaceMarker` |
+| macOS | `~/Library/Application Support/PaceMark` |
+| Windows | `%APPDATA%\PaceMark` |
+| Linux and others | `$XDG_DATA_HOME/PaceMark`, or `~/.local/share/PaceMark` |
 
-To use another folder, pass `--data-dir` or set the `PACEMARKER_DATA_DIR` environment variable. Pace Marker prints the folder in use at startup and shows it on
+To use another folder, pass `--data-dir` or set the `PACEMARK_DATA_DIR` environment variable. PaceMark prints the folder in use at startup and shows it on
 the Assignments screen, where *Open data folder* opens it.
 
 ```
-PaceMarker/
+PaceMark/
   assignments.csv                         one row per assignment, across all assignments
   settings.json
   2026-11-21_eng-123-lab-3/
@@ -99,14 +99,14 @@ PaceMarker/
     2026-11-21_eng-123-lab-3_summary.md / .html
 ```
 
-`events.csv` is the only source of truth. Pace Marker recomputes every other file and every number
+`events.csv` is the only source of truth. PaceMark recomputes every other file and every number
 on screen from it, so undo, crash recovery and target changes always give the same result. To move
 an assignment to another machine, copy its folder into the other data folder, or use
 *Import events.csv*. To delete an assignment, stop the server and delete its folder.
 
 ## Privacy
 
-- **Local only.** Pace Marker makes no network requests and listens only on `127.0.0.1`. All data
+- **Local only.** PaceMark makes no network requests and listens only on `127.0.0.1`. All data
   stays in your data folder. That folder is outside the code folder, so it can't be committed to git and agents working in the repository won't see it.
 - **What is stored.** P<small>ACE</small>M<small>ARK</small> logs times plus anything you
   type into labels, notes and assignment names. If student IDs or names are used as labels, the data folder should be handled like any grading record according to
@@ -122,12 +122,12 @@ python3 -m unittest discover -s tests -t .    # includes the acceptance tests
 The code is laid out as follows:
 
 - `grader.py` is the entry point.
-- `pacemarker/engine.py` replays events and computes the statistics.
-- `pacemarker/store.py` reads and writes the CSV files.
-- `pacemarker/api.py` answers the JSON API.
-- `pacemarker/server.py` is the local HTTP server.
-- `pacemarker/summary.py` writes the summary documents.
-- `pacemarker/static/` contains the page.
+- `pacemark/engine.py` replays events and computes the statistics.
+- `pacemark/store.py` reads and writes the CSV files.
+- `pacemark/api.py` answers the JSON API.
+- `pacemark/server.py` is the local HTTP server.
+- `pacemark/summary.py` writes the summary documents.
+- `pacemark/static/` contains the page.
 
 ## License
 

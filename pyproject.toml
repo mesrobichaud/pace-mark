@@ -19,7 +19,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/mesrobichaud/pace-marker"
+Repository = "https://github.com/mesrobichaud/pace-mark"
 
 [project.scripts]
 pacemark = "pacemark.__main__:main"
