@@ -18,12 +18,12 @@ from pacemark.store import Store
 
 SCENARIOS: Dict[str, str] = {
     "marking": "Marking a report",
+    "fresh": "New assignment",
     "warning": "Close to the target",
     "over": "Over the target",
     "break": "On a break",
     "overhead": "In overhead",
     "idle": "Between sessions",
-    "fresh": "New assignment",
     "completed": "Assignment completed",
     "away": "Back after time away",
 }
