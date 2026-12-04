@@ -2,7 +2,7 @@
 
 P<small>ACE</small>M<small>ARK</small> tracks time spent grading using per-report targets and an overall marking budget. It runs in your browser. 
 
-[Try the demo](https://mesrobichaud.github.io/pace-mark/) in your browser. It uses made-up data and saves nothing.
+[Try the demo](https://mesrobichaud.github.io/pace-mark/)
 
 ## Install
 
