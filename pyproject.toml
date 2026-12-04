@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pacemark"
+dynamic = ["version"]
+description = "Time a batch of reports against a time target per report while you grade."
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Environment :: Web Environment",
+    "Intended Audience :: Education",
+]
+
+[project.urls]
+Repository = "https://github.com/mesrobichaud/pace-marker"
+
+[project.scripts]
+pacemark = "pacemark.__main__:main"
+
+[tool.setuptools]
+packages = ["pacemark"]
+
+[tool.setuptools.package-data]
+pacemark = ["static/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "pacemark.__version__" }

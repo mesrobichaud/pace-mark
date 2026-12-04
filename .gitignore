@@ -5,6 +5,9 @@ data/
 __pycache__/
 *.py[cod]
 .venv/
+build/
+dist/
+*.egg-info/
 
 # OS and editor files
 .DS_Store
