@@ -23,3 +23,15 @@
   border: 0; border-radius: 8px; padding: 4px 8px; min-height: 30px; max-width: 100%;
 }
 .demo-failed #offline-banner { display: none !important; }
+
+/* The welcome popup, shown before the demo starts. */
+.demo-welcome h2 { padding-right: 40px; }
+.demo-welcome .modal-options { margin-top: 16px; }
+.demo-close {
+  position: absolute; top: 14px; right: 14px;
+  width: 30px; height: 30px; border: 0; border-radius: 50%;
+  background: var(--fill); color: var(--muted);
+  font: 500 1.25rem/1 var(--font); cursor: pointer;
+  display: grid; place-items: center;
+}
+.demo-close:hover { color: var(--text); }

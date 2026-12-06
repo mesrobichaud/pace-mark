@@ -93,7 +93,58 @@
   }
   const pick = strip.querySelector('#demo-scenario');
   pick.addEventListener('change', () => go(pick.value));
-  strip.querySelector('#demo-shuffle').addEventListener('click', () => go(wanted));
+  let current = wanted; // the scenario running now, from the URL or the welcome popup
+  strip.querySelector('#demo-shuffle').addEventListener('click', () => go(current));
+
+  // ------------------------------------------------------------------ welcome popup
+  // Shown once per tab, before anything is made up, so no timer runs while it is open. A visit with
+  // ?scenario= (the Scenario menu, Shuffle) skips it. Resolves with the scenario to start: '' for a
+  // random one, or 'fresh' for a new assignment.
+  const README = 'https://github.com/mesrobichaud/pace-mark#install';
+  const WELCOMED = 'pm.demo.welcomed';
+  let welcomeDlg = null;
+
+  function alreadyWelcomed() {
+    try { return sessionStorage.getItem(WELCOMED) === '1'; } catch (e) { return false; }
+  }
+
+  function welcome() {
+    welcomeDlg = document.createElement('dialog');
+    welcomeDlg.className = 'modal demo-welcome';
+    welcomeDlg.setAttribute('aria-labelledby', 'demo-welcome-title');
+    welcomeDlg.innerHTML = `
+      <button type="button" class="demo-close" data-choice="" aria-label="Close and start in a random state">&times;</button>
+      <h2 id="demo-welcome-title">Try PaceMark</h2>
+      <p>This demo starts you partway through marking an assignment, with a made-up history behind it.
+        Use it to try the timer in different marking states: on track, close to the target, over time,
+        on a break or doing overhead.</p>
+      <p>Press <kbd>Enter</kbd> to finish a report and <kbd>Space</kbd> to pause. The Scenario menu at
+        the top of the page switches to another state at any time.</p>
+      <p class="muted">The demo doesn't log or save anything. It all happens in this tab and is gone
+        when you close or reload it. To track your own marking, install PaceMark: see the
+        <a href="${README}" target="_blank" rel="noopener">README</a>.</p>
+      <div class="modal-options">
+        <button type="button" class="btn btn-primary" data-choice="" autofocus>Start in a random state
+          <small>Reports already marked, in one of the states above</small></button>
+        <button type="button" class="btn" data-choice="fresh">Start with a new assignment
+          <small>No reports marked yet. Its details open in Settings first.</small></button>
+      </div>`;
+    document.body.appendChild(welcomeDlg);
+    return new Promise((resolve) => {
+      const done = (choice) => {
+        try { sessionStorage.setItem(WELCOMED, '1'); } catch (e) { /* Storage is blocked, so it shows again next time. */ }
+        welcomeDlg.close();
+        resolve(choice);
+      };
+      welcomeDlg.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-choice]');
+        if (b) done(b.dataset.choice);
+        else if (e.target === welcomeDlg) done(''); // a click on the backdrop, like the close button
+      });
+      welcomeDlg.addEventListener('cancel', (e) => { e.preventDefault(); done(''); }); // Esc
+      welcomeDlg.showModal();
+    });
+  }
 
   // ------------------------------------------------------------------ start-up
   function status(text) {
@@ -112,6 +163,7 @@
   }
 
   async function boot() {
+    const choice = wanted || alreadyWelcomed() ? Promise.resolve(wanted) : welcome();
     status('Starting the demo: loading Python into this tab…');
     const [, files] = await Promise.all([
       loadScript(`${PYODIDE}pyodide.js`),
@@ -121,7 +173,6 @@
       }),
     ]);
     const py = await window.loadPyodide({ indexURL: PYODIDE });
-    status('Starting the demo: making up a marking history…');
     const home = '/home/pyodide/demo-src';
     for (const [path, text] of Object.entries(files)) {
       const full = `${home}/${path}`;
@@ -130,12 +181,16 @@
     }
     py.runPython(`import sys; sys.path.insert(0, ${JSON.stringify(home)})`);
     bridge = py.pyimport('demo.bridge');
-    const info = JSON.parse(bridge.start(seed, wanted));
+
+    const chosen = await choice;
+    status('Starting the demo: making up a marking history…');
+    const info = JSON.parse(bridge.start(seed, chosen));
+    current = chosen;
 
     const names = JSON.parse(bridge.scenarios());
-    pick.innerHTML = [`<option value="">Random${wanted ? '' : ` (now: ${info.label.toLowerCase()})`}</option>`]
+    pick.innerHTML = [`<option value="">Random${chosen ? '' : ` (now: ${info.label.toLowerCase()})`}</option>`]
       .concat(Object.entries(names).map(([k, v]) => `<option value="${k}">${v}</option>`)).join('');
-    pick.value = wanted in names ? wanted : '';
+    pick.value = chosen in names ? chosen : '';
     pick.disabled = false;
 
     // The app asks how to count the time since the last event when it finds no recent heartbeat,
@@ -167,6 +222,7 @@
 
   function showFailure(e) {
     document.documentElement.classList.add('demo-failed'); // hides the app's offline banner
+    if (welcomeDlg && welcomeDlg.open) welcomeDlg.close();
     status(`The demo couldn't start (${e && e.message}). Check your connection and reload.`);
   }
 
