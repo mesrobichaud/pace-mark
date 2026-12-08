@@ -1,6 +1,6 @@
 # pace-mark: track your grading
 
-P<small>ACE</small>M<small>ARK</small> tracks time spent grading using per-report targets and an overall marking budget. It runs in your browser. 
+PaceMark tracks time spent grading using per-report targets and an overall marking budget. It runs in your browser. 
 
 [Try the demo](https://mesrobichaud.github.io/pace-mark/)
 
@@ -73,7 +73,7 @@ For each _assignment_ there are `N` _reports_, and grading takes place over one 
 | X | Exclude or include the last report |
 | L | Go to the label field (Esc leaves it) |
 
-If you closed the page or the computer slept during a session, P<small>ACE</small>M<small>ARK</small> asks how to count the
+If you closed the page or the computer slept during a session, PaceMark asks how to count the
 gap when you come back. 
 
 ## Data
@@ -110,7 +110,7 @@ an assignment to another machine, copy its folder into the other data folder, or
 
 - **Local only.** PaceMark makes no network requests and listens only on `127.0.0.1`. All data
   stays in your data folder. That folder is outside the code folder, so it can't be committed to git and agents working in the repository won't see it.
-- **What is stored.** P<small>ACE</small>M<small>ARK</small> logs times plus anything you
+- **What is stored.** PaceMark logs times plus anything you
   type into labels, notes and assignment names. If student IDs or names are used as labels, the data folder should be handled like any grading record according to
   institutional policies.
 - **Sharing.** Labels also appear in `reports.csv`, `events.csv` and the summary documents. Note however they aren't required or used in the calculation of any statistics.
@@ -135,6 +135,6 @@ The code is laid out as follows:
 
 Copyright (C) 2026 Matt Robichaud
 
-P<small>ACE</small>M<small>ARK</small> is free software: you can redistribute it and/or modify it under the terms of the
+PaceMark is free software: you can redistribute it and/or modify it under the terms of the
 [GNU Affero General Public License](LICENSE) as published by the Free Software Foundation,
 either version 3 of the License or any later version.
