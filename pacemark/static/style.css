@@ -335,7 +335,7 @@ legend + * { clear: both; }
 .groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto auto; gap: 0 18px; }
 .group { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-content: start; min-width: 0; }
 .group-scroll .group-list {
-  contain: size; overflow-y: auto; overscroll-behavior: contain;
+  contain: size; overflow-y: auto;
   /* A shadow at the bottom while there's more to scroll. The solid "cover" scrolls with the
      content and hides the shadow at the end. */
   background:
