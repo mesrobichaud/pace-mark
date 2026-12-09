@@ -54,6 +54,14 @@ _EPS = 0.0015
 # when another report is picked up; its few seconds go to the picked-up report.
 UNTOUCHED_S = 10.0
 
+# A finished report labelled this (any case) is removed: it is not graded and its active time counts as a break.
+# For a report timed by mistake, for example while the grader was away from the computer.
+ERROR_LABEL = "error"
+
+
+def is_error_label(label: str) -> bool:
+    return str(label or "").strip().lower() == ERROR_LABEL
+
 
 class EventError(ValueError):
     """An event that is invalid in the current state. The engine rejects it and never stores it."""
@@ -198,6 +206,7 @@ class Assignment:
     param_changes: List[ParamChange] = field(default_factory=list)
     cur: Current = field(default_factory=lambda: Current(index=1))
     aside: List[Current] = field(default_factory=list)  # set-aside reports, in report order
+    discarded: List[Report] = field(default_factory=list)  # finished reports labelled "error", in removal order
     last_ts: Optional[float] = None
     events: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -287,8 +296,12 @@ class Assignment:
     def wall_total(self, now: Optional[float] = None) -> float:
         return sum(s.wall(now) for s in self.sessions)
 
+    def discarded_total(self, session_id: Optional[int] = None) -> float:
+        """Active time of reports labelled "error". It counts as break time."""
+        return float(sum(r.active_s for r in self.discarded if session_id is None or r.session_id == session_id))
+
     def break_total(self, now: Optional[float] = None) -> float:
-        return sum(b.duration(now) for b in self.breaks)
+        return sum(b.duration(now) for b in self.breaks) + self.discarded_total()
 
     def overhead_total(self, now: Optional[float] = None) -> float:
         """Marking work not attributed to any report. Not part of budget, balance, pace or ETA."""
@@ -404,8 +417,19 @@ class Assignment:
         self.status = IDLE
 
     def _next_index(self) -> int:
-        """The number for a new report: one past every number used by a finished or set-aside report."""
-        return max([r.index for r in self.reports] + [x.index for x in self.aside] + [0]) + 1
+        """The number for a new report: one past every number used by a finished, removed or set-aside report."""
+        used = [r.index for r in self.reports + self.discarded] + [x.index for x in self.aside]
+        return max(used + [0]) + 1
+
+    def _discard(self, r: Report) -> None:
+        """Remove a finished report labelled "error"."""
+        self.reports.remove(r)
+        self.discarded.append(r)
+
+    def _last_finished(self) -> Optional[Report]:
+        """The report undo reopens: the most recently finished one, removed or not."""
+        cands = self.reports[-1:] + self.discarded
+        return max(cands, key=lambda r: r.finish_ts) if cands else None
 
     def _park(self, c: Current) -> None:
         """Put a report on the set-aside list, keeping its time and label."""
@@ -533,6 +557,8 @@ class Assignment:
             active_exact=c.active_exact, break_s_within=c.break_s_within,
             target_s=self.target_s, assignment_id=self.id,
         ))
+        if is_error_label(label):
+            self._discard(self.reports[-1])
         if self.open_count >= 1:
             self.cur = Current(index=self._next_index(), start_ts=ts, mark=ts)
         elif self.aside:  # no new report left: carry on with the first set-aside one
@@ -541,9 +567,14 @@ class Assignment:
             self.cur = Current(index=c.index + 1, start_ts=ts, mark=ts)
 
     def _report_undone(self, ts: float, p: Dict[str, Any]) -> None:
-        self._require(bool(self.reports), "Nothing to undo")
+        last = self._last_finished()
+        self._require(last is not None, "Nothing to undo")
         self._accrue(ts)
-        last = self.reports.pop()
+        if any(r is last for r in self.discarded):  # reopened without the "error" label, so finishing it again keeps it
+            self.discarded.remove(last)
+            last.label = ""
+        else:
+            self.reports.pop()
         c = self.cur
         if c.origin == "new" and c.start_ts is not None and abs(c.start_ts - last.finish_ts) <= _EPS:
             # The report that finish started: its time was really the undone report's.
@@ -606,7 +637,10 @@ class Assignment:
         if p.get("report_index") in (None, "", "current"):
             self.cur.label = label
         else:
-            self._find_report(p).label = label
+            r = self._find_report(p)
+            r.label = label
+            if is_error_label(label):
+                self._discard(r)
 
     def _gap_classified(self, ts: float, p: Dict[str, Any]) -> None:
         self._require(self.status in (RUNNING, ON_BREAK, ON_OVERHEAD), "No active session to classify a gap in")
@@ -677,6 +711,7 @@ class Assignment:
         pace = self.pace(history)
         last_ev = self.events[-1] if self.events else None
         sess = self.sessions[-1] if self.sessions else None
+        last_fin = self._last_finished()
         return {
             "id": self.id, "name": self.name, "course": self.course,
             "n_total": self.n_total, "target_s": self.target_s, "status": self.status,
@@ -689,8 +724,8 @@ class Assignment:
                 "active_s_at_mark": self.cur.active_exact,
                 "mark_ms": None if self.cur.mark is None or self.status != RUNNING else self.cur.mark * 1000,
                 "origin": self.cur.origin, "picked_active_s": self.cur.picked_active,
-                "merge_on_undo": bool(self.reports) and self.cur.origin == "new" and self.cur.start_ts is not None
-                and abs(self.cur.start_ts - self.reports[-1].finish_ts) <= _EPS,
+                "merge_on_undo": last_fin is not None and self.cur.origin == "new" and self.cur.start_ts is not None
+                and abs(self.cur.start_ts - last_fin.finish_ts) <= _EPS,
                 "untouched_ok": not any(b.during_report_index == self.cur.index for b in self.breaks + self.overhead),
             },
             "aside": [{"index": x.index, "label": x.label, "active_s": x.active_exact,
@@ -704,7 +739,7 @@ class Assignment:
                 "during_report_index": oo.during_report_index},
             "open_session": None if os_ is None else {"id": os_.id, "start_ms": os_.start_ts * 1000},
             "closed": {
-                "wall_s": closed_wall, "break_s": closed_break,
+                "wall_s": closed_wall, "break_s": closed_break + self.discarded_total(),
                 "break_count": len(self.breaks), "active_finished_s": self.active_finished(),
                 "overhead_s": closed_overhead, "overhead_count": len(self.overhead),
                 "aside_active_s": self.active_aside(),
@@ -717,7 +752,7 @@ class Assignment:
                 "session": deviation_stats(self.session_reports()),
                 "session_id": sid,
                 "session_break_s": sum(b.duration() for b in self.breaks
-                                       if b.session_id == sid and b.end_ts is not None),
+                                       if b.session_id == sid and b.end_ts is not None) + self.discarded_total(sid),
                 "session_overhead_s": sum(o.duration() for o in self.overhead
                                           if o.session_id == sid and o.end_ts is not None),
                 "session_wall_closed_s": 0.0 if sess is None or sess.end_ts is None else sess.wall(),
@@ -725,6 +760,7 @@ class Assignment:
                 "historical": deviation_stats(history or []),
             },
             "reports": [r.to_dict() for r in self.reports],
+            "discarded": [r.to_dict() for r in self.discarded],
             "breaks": [b.to_dict(self.id) for b in self.breaks],
             "overhead": [o.to_dict(self.id) for o in self.overhead],
             "sessions": [{"id": s.id, "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
@@ -824,7 +860,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
             "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
             "wall_s": s.wall(), "reports": len(srs),
             "mean_report_s": statistics.mean(srs_inc) if srs_inc else None,
-            "break_s": sum(b.duration() for b in breaks if b.session_id == s.id),
+            "break_s": sum(b.duration() for b in breaks if b.session_id == s.id) + a.discarded_total(s.id),
             "break_count": sum(1 for b in breaks if b.session_id == s.id),
             "overhead_s": sum(o.duration() for o in overhead if o.session_id == s.id),
         })
@@ -887,6 +923,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
         "second_half_mean_s": statistics.mean(second) if second else None,
         "half_change_s": (statistics.mean(second) - statistics.mean(first)) if first and second else None,
         "remaining": a.remaining,
+        "discarded": [{"report_index": r.index, "active_s": r.active_s} for r in a.discarded],
         "set_aside": [{"report_index": x.index, "label": x.label, "active_s": iround(x.active_exact)} for x in a.aside],
         "cumulative_balance": cum_balance,
         "report_rows": [r.to_dict() for r in a.reports],

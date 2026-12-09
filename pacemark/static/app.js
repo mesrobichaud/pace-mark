@@ -189,7 +189,24 @@
     origin: 'new', picked_active_s: 0, merge_on_undo: merge, untouched_ok: true,
   });
   function nextIndex(a) {
-    return Math.max(0, ...a.reports.map((r) => r.report_index), ...a.aside.map((x) => x.index)) + 1;
+    const used = [...a.reports, ...(a.discarded || [])].map((r) => r.report_index);
+    return Math.max(0, ...used, ...a.aside.map((x) => x.index)) + 1;
+  }
+  // A finished report labelled "error" is removed, as in the engine: not graded, and its time counts as a break.
+  const isErrorLabel = (label) => String(label || '').trim().toLowerCase() === 'error';
+  function moveBreakTime(a, r, sign) {
+    a.closed.break_s += sign * r.active_s;
+    if (a.stats && r.session_id === a.stats.session_id) a.stats.session_break_s += sign * r.active_s;
+  }
+  function discardReport(a, r) {
+    a.reports.splice(a.reports.indexOf(r), 1);
+    (a.discarded = a.discarded || []).push(r);
+    a.graded -= 1;
+    a.closed.active_finished_s -= r.active_s;
+    a.balance_completed_s -= r.target_s - r.active_s;
+    if (r.excluded) a.excluded -= 1;
+    moveBreakTime(a, r, 1);
+    recomputeRemaining(a);
   }
   // Set-aside list bookkeeping, mirroring the engine's _park and _pick.
   function parkCurrent(a, active) {
@@ -327,6 +344,7 @@
         a.graded += 1;
         a.closed.active_finished_s += act;
         a.balance_completed_s += a.target_s - act;
+        if (isErrorLabel(label)) discardReport(a, a.reports[a.reports.length - 1]);
         if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true);
         else if (a.aside.length) pickAside(a, a.aside[0], t, 'auto'); // no new report left
         else a.current = newCurrent(c.index + 1, t, true);
@@ -334,10 +352,15 @@
         break;
       }
       case 'REPORT_UNDONE': {
-        if (!a.reports.length) return;
-        const last = a.reports.pop();
+        // Reopen the most recently finished report, including one removed by the "error" label.
+        const fin = (r) => Date.parse(r.finish_ts);
+        let last = a.reports[a.reports.length - 1];
+        const gone = (a.discarded || []).reduce((m, r) => (!m || fin(r) > fin(m) ? r : m), null);
+        const wasGone = gone && (!last || fin(gone) > fin(last));
+        if (wasGone) last = gone;
+        if (!last) return;
         const c = a.current;
-        const lastLabel = last.label === String(last.report_index) ? '' : last.label;
+        const lastLabel = wasGone || last.label === String(last.report_index) ? '' : last.label;
         const running = c.mark_ms != null;
         if (c.merge_on_undo) {
           a.current = {
@@ -360,10 +383,16 @@
             mark_ms: running ? t : null, origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
           };
         }
-        a.graded -= 1;
-        a.closed.active_finished_s -= last.active_s;
-        a.balance_completed_s -= last.target_s - last.active_s;
-        if (last.excluded) a.excluded -= 1;
+        if (wasGone) {
+          a.discarded.splice(a.discarded.indexOf(last), 1);
+          moveBreakTime(a, last, -1);
+        } else {
+          a.reports.pop();
+          a.graded -= 1;
+          a.closed.active_finished_s -= last.active_s;
+          a.balance_completed_s -= last.target_s - last.active_s;
+          if (last.excluded) a.excluded -= 1;
+        }
         recomputeRemaining(a);
         break;
       }
@@ -404,6 +433,7 @@
         } else {
           const r = a.reports.find((x) => x.report_index === p.report_index);
           if (r) r.label = label || String(r.report_index);
+          if (r && isErrorLabel(label)) discardReport(a, r);
         }
         break;
       }
@@ -610,6 +640,10 @@
     input.value = '';
     lsSet(LS_LABEL, null);
     const r = view.reports[view.reports.length - 1];
+    if (isErrorLabel(label)) {
+      toast(`Removed #${idx}: labelled "error", so it is not graded and its time counts as a break. Undo brings it back.`, null, 5000);
+      return;
+    }
     toast(`Finished #${idx}` + (r && r.report_index === idx ? ` in ${hms(r.active_s)}` : '')
       + (view.current.origin === 'auto' ? `. No new reports left: continuing set-aside #${view.current.index}.` : ''), null, 3000);
   }
@@ -687,10 +721,9 @@
 
   function doUndo() {
     const a = view;
-    if (!a || a.status === 'completed' || !a.reports.length) return;
-    const k = a.reports[a.reports.length - 1].report_index;
+    if (!a || a.status === 'completed' || !(a.reports.length || (a.discarded || []).length)) return;
     sendEvent('REPORT_UNDONE');
-    toast(`Undid report #${k}`);
+    toast(`Undid report #${view.current.index}`);
   }
   function doToggleExclude(idx) {
     const a = view;
@@ -981,7 +1014,7 @@
     pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
     pause.title = st === 'overhead' ? 'O' : 'Space / B';
     $('btn-start').disabled = st !== 'idle';
-    $('btn-undo').disabled = completed || !a.reports.length;
+    $('btn-undo').disabled = completed || !(a.reports.length || (a.discarded || []).length);
     $('btn-exclude').disabled = completed || !a.reports.length;
     const last = a.reports[a.reports.length - 1];
     $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
@@ -1598,6 +1631,7 @@
       const val = inp.value.trim();
       if (r && val !== cur) {
         sendEvent('REPORT_LABELED', { report_index: idx, label: val });
+        if (isErrorLabel(val)) toast(`Removed #${idx}: labelled "error", so it is not graded and its time counts as a break.`, null, 5000);
         return;
       }
     }
