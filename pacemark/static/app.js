@@ -627,7 +627,7 @@
 
   // ------------------------------------------------------------------ text fields with a save (✓) / edit (✎) button
   // Typing is a draft until saved with ✓ or Enter. A saved field locks and shows ✎ to edit it again;
-  // Esc discards the draft. The report label is saved as a REPORT_LABELED event for the current
+  // Esc just leaves the field, keeping the draft. The report label is saved as a REPORT_LABELED event for the current
   // report; notes are saved into the segment draft and sent when the break or overhead ends.
   function labelDraft() {
     const ld = lsGet(LS_LABEL, null);
@@ -701,15 +701,6 @@
     renderField(key);
     const n = inp.value.length;
     inp.setSelectionRange(n, n);
-  }
-  function discardField(key) {
-    const f = FIELDS[key];
-    const inp = $(f.input);
-    editing[key] = false;
-    f.setDraft(null);
-    inp.value = f.saved();
-    inp.blur();
-    renderField(key);
   }
 
   // ------------------------------------------------------------------ gap recovery (FR-18)
@@ -1487,8 +1478,7 @@
       if (e.key === 'Escape') {
         if (tgt.dataset && tgt.dataset.edit) return; // inline label edit handles its own Esc
         e.preventDefault();
-        if (field) discardField(field);
-        else tgt.blur();
+        tgt.blur(); // unsaved text stays as a draft, still marked by ✓
       } else if (e.key === 'Enter' && !e.isComposing && field) {
         e.preventDefault(); // Enter saves the field; a second Enter, outside it, finishes the report
         if (e.repeat) return;
