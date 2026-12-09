@@ -271,6 +271,9 @@ legend + * { clear: both; }
 .current-sub { min-height: 1.4em; font-size: 1rem; color: var(--muted); }
 .current-sub strong { color: var(--text); }
 
+/* On pace: --pace (0–100 %, set by app.js) rises toward the warning threshold, fading neutral into yellow */
+.current[data-state="neutral"] { --accent: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--primary)); }
+.current[data-state="neutral"] .timer { color: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--text)); }
 .current[data-state="warning"] { --accent: var(--warn); }
 .current[data-state="warning"] .timer { color: var(--warn); }
 .current[data-state="over"] { --accent: var(--bad); }

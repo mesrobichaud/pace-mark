@@ -1140,6 +1140,9 @@
     else state = 'neutral';
     const cur = $('current');
     if (cur.dataset.state !== state) cur.dataset.state = state;
+    // while on pace, the accent fades from neutral toward the warning colour (see style.css)
+    const pace = `${state === 'neutral' && warnAt > 0 ? Math.min(100, Math.round((100 * L.tcur) / warnAt)) : 0}%`;
+    if (cur.style.getPropertyValue('--pace') !== pace) cur.style.setProperty('--pace', pace);
 
     const label = a.current.label ? ` · ${a.current.label}` : '';
     const title = state === 'completed' ? 'Assignment completed'
