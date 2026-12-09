@@ -178,6 +178,32 @@ a { color: var(--text); }
 }
 .tool-btn:hover { background: var(--fill); }
 
+/* Compact bar under the toolbar, shown while the current card's buttons are scrolled out of view.
+   Absolutely placed, so showing it never shifts the page. */
+.minibar {
+  --accent: var(--text);
+  position: absolute; left: 0; right: 0; top: 100%;
+  background: var(--bg); /* solid: a blur can't nest inside the toolbar's own blur */
+  border-bottom: .5px solid var(--sep);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .06);
+  opacity: 0; transform: translateY(-6px); visibility: hidden;
+  transition: opacity .15s, transform .15s, visibility 0s .15s;
+}
+.minibar.is-shown { opacity: 1; transform: none; visibility: visible; transition: opacity .15s, transform .15s; }
+.minibar-in { max-width: 1120px; margin: 0 auto; padding: 8px 16px; box-sizing: border-box; display: flex; align-items: center; gap: 10px; }
+.mini-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.mini-timer { font-size: 1.15rem; font-weight: 600; color: var(--accent); }
+.mini-of { color: var(--muted); font-size: .85rem; }
+.mini-title { flex: 1; min-width: 0; margin-left: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-actions { display: flex; gap: 8px; flex: none; }
+.mini-actions .btn { min-width: 88px; min-height: 34px; }
+.minibar[data-state="warning"] { --accent: var(--warn); }
+.minibar[data-state="over"] { --accent: var(--bad); }
+.minibar[data-state="break"] { --accent: var(--break); }
+.minibar[data-state="overhead"] { --accent: var(--overhead); }
+#mini-pause.is-resume { background: var(--break-strong); color: #fff; }
+#mini-pause.is-end-overhead { background: var(--overhead-strong); color: #fff; }
+
 /* ---------------------------------------------------------------- cards */
 .card { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px 18px; }
 .card > h2 { margin-bottom: 12px; }
@@ -432,6 +458,8 @@ kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--s
 }
 @media (max-width: 560px) {
   .screen { padding: 12px 12px 32px; gap: 24px; }
+  .minibar-in { padding: 8px 12px; }
+  .mini-of { display: none; }
   .topbar { margin-top: -12px; }
   .crumb span { display: none; }
   .card { padding: 14px; }
