@@ -162,12 +162,13 @@
     const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
     const ovh = a.closed.overhead_s + ohCur;
     // When r = 0, time after the last report belongs to no report and is not counted. The summary does the same.
-    const active = a.closed.active_finished_s + (a.in_progress ? tcur : 0);
+    const asideActive = (a.closed.aside_active_s || 0);
+    const active = a.closed.active_finished_s + asideActive + (a.in_progress ? tcur : 0);
     const onTask = active + ovh;
     const over = Math.max(0, tcur - a.target_s);
-    const balance = a.balance_completed_s - (a.in_progress ? over : 0);
+    const balance = a.balance_completed_s + (a.balance_aside_s || 0) - (a.in_progress ? over : 0);
     const remaining = Math.max(0, a.remaining);
-    const projLeft = Math.max(0, remaining * a.pace_s - (a.in_progress ? tcur : 0));
+    const projLeft = Math.max(0, remaining * a.pace_s - asideActive - (a.in_progress ? tcur : 0));
     const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
     const sessOverhead = a.stats.session_overhead_s + ohCur;
@@ -180,6 +181,32 @@
   // ------------------------------------------------------------------ optimistic updates
   function recomputeRemaining(a) {
     a.remaining = a.n_total - a.graded;
+    a.open_count = a.n_total - a.graded - (a.aside || []).length;
+  }
+  const UNTOUCHED_S = 10; // as in the engine: a new report this short, with no label or breaks, is dropped on pick up
+  const newCurrent = (index, t, merge) => ({
+    index, label: '', started: true, active_s_at_mark: 0, mark_ms: t,
+    origin: 'new', picked_active_s: 0, merge_on_undo: merge, untouched_ok: true,
+  });
+  function nextIndex(a) {
+    return Math.max(0, ...a.reports.map((r) => r.report_index), ...a.aside.map((x) => x.index)) + 1;
+  }
+  // Set-aside list bookkeeping, mirroring the engine's _park and _pick.
+  function parkCurrent(a, active) {
+    const c = a.current;
+    a.aside.push({ index: c.index, label: c.label || '', active_s: active, break_s_within: 0 });
+    a.aside.sort((x, y) => x.index - y.index);
+    a.closed.aside_active_s = (a.closed.aside_active_s || 0) + active;
+    a.balance_aside_s = (a.balance_aside_s || 0) - Math.max(0, active - a.target_s);
+  }
+  function pickAside(a, entry, t, origin) {
+    a.aside = a.aside.filter((x) => x !== entry);
+    a.closed.aside_active_s -= entry.active_s;
+    a.balance_aside_s += Math.max(0, entry.active_s - a.target_s);
+    a.current = {
+      index: entry.index, label: entry.label, started: true, active_s_at_mark: entry.active_s, mark_ms: t,
+      origin, picked_active_s: entry.active_s, merge_on_undo: false, untouched_ok: true,
+    };
   }
 
   function applyOptimistic(a, ev) {
@@ -230,6 +257,7 @@
       a.status = 'idle';
     };
 
+    if (!a.aside) a.aside = [];
     switch (ev.event_type) {
       case 'SESSION_START':
         if (a.status !== 'idle') return;
@@ -252,6 +280,7 @@
         a.current.active_s_at_mark = tcurAt();
         a.current.mark_ms = null;
         a.status = 'break';
+        a.current.untouched_ok = false;
         const idx = a.breaks.length + 1;
         a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.break_count += 1;
@@ -264,6 +293,7 @@
         a.current.active_s_at_mark = tcurAt();
         a.current.mark_ms = null;
         a.status = 'overhead';
+        a.current.untouched_ok = false;
         const idx = a.overhead.length + 1;
         a.open_overhead = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.overhead_count += 1;
@@ -297,7 +327,9 @@
         a.graded += 1;
         a.closed.active_finished_s += act;
         a.balance_completed_s += a.target_s - act;
-        a.current = { index: c.index + 1, label: '', started: true, active_s_at_mark: 0, mark_ms: t };
+        if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true);
+        else if (a.aside.length) pickAside(a, a.aside[0], t, 'auto'); // no new report left
+        else a.current = newCurrent(c.index + 1, t, true);
         recomputeRemaining(a);
         break;
       }
@@ -306,14 +338,55 @@
         const last = a.reports.pop();
         const c = a.current;
         const lastLabel = last.label === String(last.report_index) ? '' : last.label;
-        a.current = {
-          index: last.report_index, label: lastLabel || c.label, started: true,
-          active_s_at_mark: last.active_s + tcurAt(), mark_ms: c.mark_ms != null ? t : null,
-        };
+        const running = c.mark_ms != null;
+        if (c.merge_on_undo) {
+          a.current = {
+            index: last.report_index, label: lastLabel || c.label, started: true,
+            active_s_at_mark: last.active_s + tcurAt(), mark_ms: running ? t : null,
+            origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+          };
+        } else {
+          // The current report goes (back) to the set-aside list; after an automatic pick up, the time since
+          // then still belongs to the undone report.
+          let tc = tcurAt();
+          let extra = 0;
+          if (c.origin === 'auto') {
+            extra = tc - c.picked_active_s;
+            tc = c.picked_active_s;
+          }
+          parkCurrent(a, tc);
+          a.current = {
+            index: last.report_index, label: lastLabel, started: true, active_s_at_mark: last.active_s + extra,
+            mark_ms: running ? t : null, origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+          };
+        }
         a.graded -= 1;
         a.closed.active_finished_s -= last.active_s;
         a.balance_completed_s -= last.target_s - last.active_s;
         if (last.excluded) a.excluded -= 1;
+        recomputeRemaining(a);
+        break;
+      }
+      case 'REPORT_SET_ASIDE': {
+        if (a.status !== 'running' || a.n_total - a.graded - a.aside.length < 2) return;
+        parkCurrent(a, tcurAt());
+        a.current = newCurrent(nextIndex(a), t, false);
+        recomputeRemaining(a);
+        break;
+      }
+      case 'REPORT_PICKED_UP': {
+        if (a.status !== 'running') return;
+        const entry = a.aside.find((x) => x.index === p.report_index);
+        if (!entry) return;
+        const c = a.current;
+        const tc = tcurAt();
+        const untouched = c.origin === 'new' && !c.label && tc < UNTOUCHED_S && c.untouched_ok;
+        if (!untouched) parkCurrent(a, tc);
+        pickAside(a, entry, t, 'picked');
+        if (untouched) {
+          a.current.active_s_at_mark += tc;
+          a.current.picked_active_s += tc;
+        }
         recomputeRemaining(a);
         break;
       }
@@ -537,7 +610,8 @@
     input.value = '';
     lsSet(LS_LABEL, null);
     const r = view.reports[view.reports.length - 1];
-    toast(`Finished #${idx}` + (r && r.report_index === idx ? ` in ${hms(r.active_s)}` : ''), null, 1800);
+    toast(`Finished #${idx}` + (r && r.report_index === idx ? ` in ${hms(r.active_s)}` : '')
+      + (view.current.origin === 'auto' ? `. No new reports left: continuing set-aside #${view.current.index}.` : ''), null, 3000);
   }
   function doPauseToggle() {
     const a = view;
@@ -575,6 +649,42 @@
       toast('Resume from the break before starting overhead (Space).');
     }
   }
+  // Keep a typed but unsaved label with the report it belongs to before switching away from it.
+  function saveLabelDraft() {
+    const input = $('label-input');
+    const label = input.value.trim();
+    if (label && label !== view.current.label) sendEvent('REPORT_LABELED', { report_index: 'current', label });
+    input.value = '';
+    lsSet(LS_LABEL, null);
+  }
+  function doSetAside() {
+    const a = view;
+    if (!a || a.status !== 'running') {
+      toast('Set aside is available while timing.');
+      return;
+    }
+    if (a.open_count < 2) {
+      toast('No other report left to start. Finish this one or pick up a set-aside report.');
+      return;
+    }
+    const idx = a.current.index;
+    saveLabelDraft();
+    sendEvent('REPORT_SET_ASIDE');
+    toast(`Set aside #${idx}. Now on #${view.current.index}.`);
+  }
+  function doPickUp(idx) {
+    const a = view;
+    if (!a || a.status !== 'running') {
+      toast('Pick up is available while timing. Resume or start a session first.');
+      return;
+    }
+    const prev = a.current.index;
+    saveLabelDraft();
+    sendEvent('REPORT_PICKED_UP', { report_index: idx });
+    const parked = view.aside.some((x) => x.index === prev);
+    toast(`Picked up #${idx}` + (parked ? `. #${prev} is set aside.` : '.'));
+  }
+
   function doUndo() {
     const a = view;
     if (!a || a.status === 'completed' || !a.reports.length) return;
@@ -851,6 +961,11 @@
     show('break-panel', st === 'break');
     show('overhead-panel', st === 'overhead');
     show('btn-overhead', st === 'running');
+    show('btn-aside', st === 'running');
+    const asideBtn = $('btn-aside');
+    asideBtn.disabled = (a.open_count || 0) < 2;
+    asideBtn.title = asideBtn.disabled ? 'No other report left to start' : 'Keep this report\'s time and start the next one';
+    renderAside(a);
     show('completed-panel', completed);
     show('cur-timer', !completed);
     show('cur-sub', !completed);
@@ -963,6 +1078,23 @@
         inp.focus();
         if (editVal == null) inp.select();
       }
+    }
+  }
+
+  function renderAside(a) {
+    const list = a.aside || [];
+    $('aside-list').hidden = !list.length || a.status === 'completed';
+    const can = a.status === 'running';
+    const html = list.map((x) => `<li class="aside-item">
+        <span class="aside-n num">#${x.index}</span>
+        <span class="aside-l">${x.label ? esc(x.label) : '<span class="muted">—</span>'}</span>
+        <span class="aside-t num">${hms(x.active_s)}</span>
+        <button type="button" class="btn btn-small" data-pickup="${x.index}"${can ? '' : ' disabled title="Available while timing"'}>Pick up</button>
+      </li>`).join('');
+    const ul = $('aside-items');
+    if (ul.dataset.html !== html) {
+      ul.dataset.html = html;
+      ul.innerHTML = html;
     }
   }
 
@@ -1194,7 +1326,9 @@
     if (!a || a.status === 'completed') return;
     const body = $('complete-body');
     const acts = $('complete-actions');
-    const sess = a.open_session ? '<p class="muted">The current session will be ended.</p>' : '';
+    const nAside = (a.aside || []).length;
+    const sess = (a.open_session ? '<p class="muted">The current session will be ended.</p>' : '')
+      + (nAside ? `<p><strong>${nAside} report${nAside === 1 ? ' is' : 's are'} still set aside</strong> and will not count as graded.</p>` : '');
     if (a.remaining > 0) {
       body.innerHTML = `<p><strong>${a.remaining} of ${a.n_total}</strong> reports have not been graded.</p>
         <p>Set N to the number graded (${a.graded}) so the summary reflects the work actually done, or keep N = ${a.n_total}.
@@ -1481,6 +1615,7 @@
     $('btn-finish').addEventListener('click', doFinish);
     $('btn-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     $('btn-overhead').addEventListener('click', doOverheadToggle);
+    $('btn-aside').addEventListener('click', doSetAside);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
     $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
@@ -1535,8 +1670,9 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup]');
       if (!el) return;
+      if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
       if (el.hasAttribute('data-close')) return el.closest('dialog').close();
       if (el.dataset.complete) {
