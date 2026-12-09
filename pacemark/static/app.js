@@ -533,6 +533,8 @@
     const input = $('label-input');
     const label = input.value.trim();
     const idx = a.current.index;
+    // an unsaved draft still applies, including a saved label that was cleared but not confirmed
+    if (!label && a.current.label) sendEvent('REPORT_LABELED', { report_index: 'current', label: '' });
     sendEvent('REPORT_FINISHED', label ? { label } : {});
     input.value = '';
     lsSet(LS_LABEL, null);
@@ -553,7 +555,8 @@
       const d = breakDraft();
       const payload = {};
       if (d.reason) payload.reason = d.reason;
-      if (d.note) payload.note = d.note;
+      const note = draftNote(d);
+      if (note) payload.note = note;
       sendEvent('BREAK_END', payload);
       lsSet(LS_BREAK, null);
     }
@@ -568,7 +571,8 @@
       const d = overheadDraft();
       const payload = {};
       if (d.reason) payload.reason = d.reason;
-      if (d.note) payload.note = d.note;
+      const note = draftNote(d);
+      if (note) payload.note = note;
       sendEvent('OVERHEAD_END', payload);
       lsSet(LS_OVERHEAD, null);
     } else if (a.status === 'break') {
@@ -611,13 +615,102 @@
     const d = lsGet(SEG[kind].ls, null);
     if (d && d.key === segKey(kind)) return d;
     const o = view && view[SEG[kind].open];
-    return { key: segKey(kind), reason: (o && o.reason) || '', note: (o && o.note) || '' };
+    return { key: segKey(kind), reason: (o && o.reason) || '', note: (o && o.note) || '', text: null };
   }
   function setSegDraft(kind, patch) {
     lsSet(SEG[kind].ls, Object.assign(segDraft(kind), patch, { key: segKey(kind) }));
   }
   const breakDraft = () => segDraft('break');
   const overheadDraft = () => segDraft('overhead');
+  // `note` is the saved note and `text` is unsaved typing; ending the segment applies the typing too
+  const draftNote = (d) => (d.text != null ? d.text.trim() : d.note);
+
+  // ------------------------------------------------------------------ text fields with a save (✓) / edit (✎) button
+  // Typing is a draft until saved with ✓ or Enter. A saved field locks and shows ✎ to edit it again;
+  // Esc discards the draft. The report label is saved as a REPORT_LABELED event for the current
+  // report; notes are saved into the segment draft and sent when the break or overhead ends.
+  function labelDraft() {
+    const ld = lsGet(LS_LABEL, null);
+    return ld && view && ld.id === view.id && ld.index === view.current.index ? ld.text : null;
+  }
+  const FIELDS = {
+    label: {
+      input: 'label-input', btn: 'label-btn', what: 'label',
+      saved: () => (view && view.current.label) || '',
+      draft: labelDraft,
+      setDraft: (text) => lsSet(LS_LABEL, text == null || !view ? null : { id: view.id, index: view.current.index, text }),
+      save: (val) => sendEvent('REPORT_LABELED', { report_index: 'current', label: val }),
+    },
+    break: {
+      input: 'break-note', btn: 'break-note-btn', what: 'break note',
+      saved: () => breakDraft().note,
+      draft: () => breakDraft().text,
+      setDraft: (text) => setSegDraft('break', { text }),
+      save: (val) => setSegDraft('break', { note: val }),
+    },
+    overhead: {
+      input: 'overhead-note', btn: 'overhead-note-btn', what: 'overhead note',
+      saved: () => overheadDraft().note,
+      draft: () => overheadDraft().text,
+      setDraft: (text) => setSegDraft('overhead', { text }),
+      save: (val) => setSegDraft('overhead', { note: val }),
+    },
+  };
+  const FIELD_OF = { 'label-input': 'label', 'break-note': 'break', 'overhead-note': 'overhead' };
+  const editing = {}; // field key -> unlocked by ✎ while it holds a saved value
+
+  function renderField(key) {
+    const f = FIELDS[key];
+    const inp = $(f.input);
+    const btn = $(f.btn);
+    const saved = f.saved();
+    if (document.activeElement !== inp) {
+      editing[key] = false;
+      const d = f.draft();
+      const want = d != null ? d : saved;
+      if (inp.value !== want) inp.value = want;
+    }
+    const dirty = inp.value.trim() !== saved;
+    const locked = !!saved && !dirty && !editing[key];
+    inp.readOnly = locked;
+    inp.classList.toggle('is-saved', locked);
+    const mode = locked ? 'edit' : dirty || (editing[key] && saved) ? 'save' : '';
+    btn.hidden = !mode;
+    if (btn.dataset.mode !== mode) {
+      btn.dataset.mode = mode;
+      btn.innerHTML = mode === 'edit' ? PENCIL : mode === 'save' ? CHECK : '';
+      btn.setAttribute('aria-label', mode === 'edit' ? `Edit ${f.what}` : `Save ${f.what}`);
+      btn.title = mode === 'edit' ? `Edit ${f.what}` : `Save ${f.what} (Enter)`;
+    }
+  }
+  function saveField(key) {
+    const f = FIELDS[key];
+    const inp = $(f.input);
+    const val = inp.value.trim();
+    editing[key] = false;
+    f.setDraft(null);
+    inp.value = val;
+    if (val !== f.saved()) f.save(val);
+    inp.blur();
+    renderField(key);
+  }
+  function editField(key) {
+    const inp = $(FIELDS[key].input);
+    editing[key] = true;
+    inp.focus();
+    renderField(key);
+    const n = inp.value.length;
+    inp.setSelectionRange(n, n);
+  }
+  function discardField(key) {
+    const f = FIELDS[key];
+    const inp = $(f.input);
+    editing[key] = false;
+    f.setDraft(null);
+    inp.value = f.saved();
+    inp.blur();
+    renderField(key);
+  }
 
   // ------------------------------------------------------------------ gap recovery (FR-18)
   function writeHeartbeat() {
@@ -878,25 +971,20 @@
       document.querySelectorAll('#break-reasons .chip').forEach((b) => {
         b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
       });
-      const note = $('break-note');
-      if (document.activeElement !== note) note.value = d.note || '';
+      renderField('break');
     }
     if (st === 'overhead') {
       const d = overheadDraft();
       document.querySelectorAll('#overhead-reasons .chip').forEach((b) => {
         b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
       });
-      const note = $('overhead-note');
-      if (document.activeElement !== note) note.value = d.note || '';
+      renderField('overhead');
     }
     if (st === 'idle') {
       $('btn-start').textContent = 'Start Session';
     }
 
-    // the label draft is kept across reloads
-    const ld = lsGet(LS_LABEL, null);
-    const li = $('label-input');
-    if (document.activeElement !== li && !li.value && ld && ld.id === a.id && ld.index === a.current.index) li.value = ld.text || '';
+    renderField('label'); // an unsaved label draft is kept across reloads
 
     if (completed) renderCompleted(a);
     renderReports(a);
@@ -925,6 +1013,7 @@
       </div>`;
   }
 
+  const CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg>';
   const PENCIL = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2z"/><path d="M10 4l2 2"/></svg>';
 
   function renderReports(a) {
@@ -1394,16 +1483,17 @@
     const tgt = e.target;
 
     if (isTextField(tgt)) {
+      const field = FIELD_OF[tgt.id];
       if (e.key === 'Escape') {
         if (tgt.dataset && tgt.dataset.edit) return; // inline label edit handles its own Esc
         e.preventDefault();
-        tgt.blur();
-      } else if (e.key === 'Enter' && !e.isComposing && tgt.id === 'label-input') {
-        e.preventDefault();
-        if (!e.repeat) doFinish();
-      } else if (e.key === 'Enter' && (tgt.id === 'break-note' || tgt.id === 'overhead-note')) {
-        e.preventDefault();
-        tgt.blur();
+        if (field) discardField(field);
+        else tgt.blur();
+      } else if (e.key === 'Enter' && !e.isComposing && field) {
+        e.preventDefault(); // Enter saves the field; a second Enter, outside it, finishes the report
+        if (e.repeat) return;
+        if (tgt.readOnly) editField(field);
+        else saveField(field);
       }
       return;
     }
@@ -1443,7 +1533,7 @@
       case 'l':
         if (view.status === 'running' || view.status === 'idle') {
           e.preventDefault();
-          $('label-input').focus();
+          editField('label');
         }
         break;
       default:
@@ -1496,8 +1586,23 @@
       e.target.value = '';
     });
 
-    $('label-input').addEventListener('input', (e) => {
-      if (view) lsSet(LS_LABEL, { id: view.id, index: view.current.index, text: e.target.value });
+    Object.keys(FIELDS).forEach((key) => {
+      const f = FIELDS[key];
+      const inp = $(f.input);
+      const btn = $(f.btn);
+      inp.addEventListener('input', () => {
+        if (!view) return;
+        f.setDraft(inp.value);
+        renderField(key);
+      });
+      inp.addEventListener('blur', () => { if (view) renderField(key); });
+      inp.addEventListener('click', () => { if (inp.readOnly) editField(key); });
+      btn.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the field, so the mode doesn't flip mid-click
+      btn.addEventListener('click', () => {
+        if (!view) return;
+        if (btn.dataset.mode === 'edit') editField(key);
+        else saveField(key);
+      });
     });
     $('break-reasons').addEventListener('click', (e) => {
       const b = e.target.closest('.chip');
@@ -1506,7 +1611,6 @@
       setSegDraft('break', { reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
       renderTracker();
     });
-    $('break-note').addEventListener('input', (e) => setSegDraft('break', { note: e.target.value }));
     $('overhead-reasons').addEventListener('click', (e) => {
       const b = e.target.closest('.chip');
       if (!b || !view || view.status !== 'overhead') return;
@@ -1514,7 +1618,6 @@
       setSegDraft('overhead', { reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
       renderTracker();
     });
-    $('overhead-note').addEventListener('input', (e) => setSegDraft('overhead', { note: e.target.value }));
 
     // export popover
     const menu = $('export-menu');
