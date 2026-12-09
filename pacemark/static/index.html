@@ -168,18 +168,22 @@
     </div>
     </div>
     </div>
+    <div class="segbar-wrap" id="segbar-wrap" hidden>
+      <div class="segbar" id="segbar" role="img"></div>
+      <div class="segbar-foot"><span id="segbar-k">Reports</span><span id="segbar-n"></span></div>
+    </div>
     <div id="completed-panel" class="completed-panel" hidden></div>
   </section>
 
   <!-- headline numbers -->
   <section class="stats">
     <div class="stat-group counts">
-      <div class="stat"><div class="stat-k">Graded</div><div class="stat-v" id="s-graded">0</div><div class="meter" aria-hidden="true"><i id="s-graded-meter"></i></div></div>
+      <div class="stat"><div class="stat-k">Graded</div><div class="stat-v" id="s-graded">0</div><div class="meter" id="s-graded-meter-wrap" aria-hidden="true"><i id="s-graded-meter"></i></div></div>
       <div class="stat"><div class="stat-k">Remaining</div><div class="stat-v" id="s-remaining">0</div></div>
       <div class="stat"><div class="stat-k">Balance</div><div class="stat-v" id="s-balance">00:00</div><div class="stat-n" id="s-balance-n"></div></div>
     </div>
     <div class="stat-group timeleft">
-      <div class="stat"><div class="stat-k">Session average</div><div class="stat-v" id="s-avg">--:--</div><div class="stat-n" id="s-avg-n">per report this session</div></div>
+      <div class="stat"><div class="stat-k">Session average</div><div class="stat-v" id="s-avg">--:--</div><div class="stat-n" id="s-avg-n">per report this session</div><div class="spark" id="s-avg-spark" aria-hidden="true" hidden></div></div>
       <div class="stat"><div class="stat-k">Projected left</div><div class="stat-v" id="s-proj">0:00:00</div><div class="stat-n" id="s-proj-n"></div></div>
       <div class="stat"><div class="stat-k">ETA</div><div class="stat-v" id="s-eta">--:--</div><div class="stat-n">active marking only</div></div>
     </div>
@@ -198,6 +202,7 @@
     <div class="group group-scroll">
       <h2>Elapsed</h2>
       <div class="group-list" tabindex="0" aria-label="Elapsed times (scrollable)">
+        <div class="stack-row" aria-hidden="true"><div class="stack"><i class="st-active" id="e-st-active"></i><i class="st-overhead" id="e-st-overhead"></i><i class="st-break" id="e-st-break"></i></div></div>
         <div class="cell"><span class="glyph" aria-hidden="true">W</span><div class="cell-main"><span class="cell-k">Wall</span><span class="cell-n">all sessions</span></div><span class="cell-v" id="e-wall"></span></div>
         <div class="cell"><span class="glyph g-ontask" aria-hidden="true">T</span><div class="cell-main"><span class="cell-k">On task</span><span class="cell-n">reports + overhead</span></div><span class="cell-v" id="e-ontask"></span></div>
         <div class="cell"><span class="glyph g-active" aria-hidden="true">A</span><div class="cell-main"><span class="cell-k">Active</span><span class="cell-n">report time only</span></div><span class="cell-v" id="e-active"></span></div>
