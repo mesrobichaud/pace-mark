@@ -332,6 +332,19 @@ legend + * { clear: both; }
 
 .label-row { display: flex; }
 
+/* Set aside (#20): a head button beside + Overhead, and the list of set-aside reports under the actions. */
+.head-btn + .head-btn { margin-left: 0; }
+#btn-aside { color: var(--muted); }
+#btn-aside:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+#btn-aside:disabled { opacity: .45; cursor: not-allowed; }
+.aside-list { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.aside-k { margin: 0; font-size: .8rem; font-weight: 600; color: var(--muted); }
+.aside-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.aside-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 6px 0; border-top: .5px solid var(--sep); }
+.aside-n { color: var(--muted); }
+.aside-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aside-t { font-weight: 600; }
+
 .actions { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px; }
 #actions-idle { grid-template-columns: minmax(0, 1fr); }
 #btn-pause:not(.is-resume):not(.is-end-overhead) { background: var(--fill); }

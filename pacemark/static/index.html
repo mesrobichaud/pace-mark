@@ -134,6 +134,7 @@
     <div class="current-head">
       <span class="current-title" id="cur-title">Current report</span>
       <span class="state-badge" id="cur-badge"></span>
+      <button type="button" class="head-btn" id="btn-aside" hidden>Set aside</button>
       <button type="button" class="head-btn" id="btn-overhead" title="O: marking work that is not on one report (calibration, cross-checks, …)" hidden>+ Overhead</button>
     </div>
     <div class="current-sub" id="cur-sub"></div>
@@ -185,6 +186,11 @@
     </div>
     <div class="actions" id="actions-idle" hidden>
       <button type="button" class="btn btn-huge btn-primary" id="btn-start">Start Session</button>
+    </div>
+
+    <div class="aside-list" id="aside-list" hidden>
+      <h3 class="aside-k">Set aside</h3>
+      <ul class="aside-items" id="aside-items"></ul>
     </div>
     </div>
     </div>
@@ -270,6 +276,7 @@
     <span><kbd>O</kbd> overhead / end overhead</span>
     <span><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Z</kbd> undo</span>
     <span><kbd>X</kbd> exclude last</span>
+    <span>Label <kbd>error</kbd>: remove a report</span>
     <span><kbd>L</kbd> label field</span>
     <span><kbd>Enter</kbd> in a field: save it</span>
     <span><kbd>Esc</kbd> leave field</span>
