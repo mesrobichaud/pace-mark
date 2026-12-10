@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import unittest
 
-from pacemark.engine import REPORT_FINISHED, REPORT_LABELED, REPORT_UNDONE, SESSION_START, summary_stats
+from pacemark.engine import (REPORT_FINISHED, REPORT_LABELED, REPORT_SET_ASIDE, REPORT_UNDONE, SESSION_START,
+                             summary_stats)
 
 from tests.helpers import Log
 from tests.test_set_aside import check_conserved
@@ -26,7 +27,7 @@ class ErrorLabel(unittest.TestCase):
         self.assertEqual([r.index for r in a.reports], [1])
         self.assertEqual(a.graded, 1)
         self.assertEqual(a.remaining, 9)
-        self.assertEqual(a.cur.index, 3)
+        self.assertEqual(a.cur.index, 2)  # the removed report's number is used again
         self.assertAlmostEqual(a.active_total(log.now), 660.0)
         self.assertAlmostEqual(a.break_total(log.now), 7200.0)
         self.assertEqual(a.balance_completed(), 300)
@@ -49,7 +50,21 @@ class ErrorLabel(unittest.TestCase):
         self.assertEqual(a.cur.index, 4)
         check_conserved(self, a, log.now)
         log.wait(100).add(REPORT_FINISHED)
-        self.assertEqual(log.replay().cur.index, 5)  # numbers are not reused
+        self.assertEqual(log.replay().cur.index, 5)  # an older report's number is not taken back
+
+    def test_number_counts_graded_and_set_aside_reports(self):
+        log = started()
+        log.wait(600).add(REPORT_FINISHED)
+        log.wait(300).add(REPORT_SET_ASIDE)
+        log.wait(5000).add(REPORT_FINISHED, label="error")
+        a = log.replay()
+        self.assertEqual(a.cur.index, 3)
+        log.wait(600).add(REPORT_FINISHED)
+        a = log.replay()
+        self.assertEqual([r.index for r in a.reports], [1, 3])
+        self.assertEqual([x.index for x in a.aside], [2])
+        self.assertEqual(a.cur.index, a.graded + len(a.aside) + 1)
+        check_conserved(self, a, log.now)
 
     def test_label_containing_error_is_kept(self):
         log = started()

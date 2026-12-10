@@ -188,8 +188,9 @@
     index, label: '', started: true, active_s_at_mark: 0, mark_ms: t,
     origin: 'new', picked_active_s: 0, merge_on_undo: merge, untouched_ok: true,
   });
+  // As the engine's _next_index: removed ("error") reports don't use up a number.
   function nextIndex(a) {
-    const used = [...a.reports, ...(a.discarded || [])].map((r) => r.report_index);
+    const used = a.reports.map((r) => r.report_index);
     return Math.max(0, ...used, ...a.aside.map((x) => x.index)) + 1;
   }
   // A finished report labelled "error" is removed, as in the engine: not graded, and its time counts as a break.

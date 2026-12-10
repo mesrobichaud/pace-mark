@@ -417,8 +417,12 @@ class Assignment:
         self.status = IDLE
 
     def _next_index(self) -> int:
-        """The number for a new report: one past every number used by a finished, removed or set-aside report."""
-        used = [r.index for r in self.reports + self.discarded] + [x.index for x in self.aside]
+        """The number for a new report: one past every number used by a finished or set-aside report.
+
+        Removed ("error") reports don't count, so the report started after one is removed takes its
+        number, and the current number stays at graded + set aside + 1.
+        """
+        used = [r.index for r in self.reports] + [x.index for x in self.aside]
         return max(used + [0]) + 1
 
     def _discard(self, r: Report) -> None:
