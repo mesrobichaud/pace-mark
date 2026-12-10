@@ -200,6 +200,8 @@ a { color: var(--text); }
 .mini-title { flex: 1; min-width: 0; margin-left: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mini-actions { display: flex; gap: 8px; flex: none; }
 .mini-actions .btn { min-width: 88px; min-height: 34px; }
+.minibar[data-state="neutral"] { --accent: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--primary)); }
+.minibar[data-state="neutral"] .mini-timer { color: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--text)); }
 .minibar[data-state="warning"] { --accent: var(--warn); }
 .minibar[data-state="over"] { --accent: var(--bad); }
 .minibar[data-state="break"] { --accent: var(--break); }

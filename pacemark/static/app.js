@@ -1452,6 +1452,7 @@
     setVal('mini-title', title);
     const mini = $('minibar');
     if (mini.dataset.state !== state) mini.dataset.state = state;
+    if (mini.style.getPropertyValue('--pace') !== pace) mini.style.setProperty('--pace', pace);
     updateMini();
     $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
     setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
