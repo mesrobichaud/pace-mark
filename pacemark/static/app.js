@@ -1144,10 +1144,11 @@
     const pace = `${state === 'neutral' && warnAt > 0 ? Math.min(100, Math.round((100 * L.tcur) / warnAt)) : 0}%`;
     if (cur.style.getPropertyValue('--pace') !== pace) cur.style.setProperty('--pace', pace);
 
-    const label = a.current.label ? ` · ${a.current.label}` : '';
+    // A saved label names the report; without one, its number does.
+    const name = a.current.label || `Report #${a.current.index}`;
     const title = state === 'completed' ? 'Assignment completed'
       : allDone ? 'All reports graded'
-        : `Report #${a.current.index}${label}`;
+        : name;
     setVal('cur-title', title);
     const badge = {
       completed: `Completed ${dateOf(a.completed_ts)}`, break: 'On break', overhead: 'Overhead',
@@ -1167,15 +1168,15 @@
 
     let sub = '';
     if (state === 'completed') sub = '';
-    else if (state === 'break') sub = `Report #${a.current.index} paused at ${hms(L.tcur, true)} · Finish is disabled until you resume`;
+    else if (state === 'break') sub = `${name} paused at ${hms(L.tcur, true)} · Finish is disabled until you resume`;
     else if (state === 'overhead') {
       sub = allDone ? 'All reports graded · overhead is recorded separately'
-        : `Report #${a.current.index} on hold at ${hms(L.tcur, true)} · Finish is disabled until you end overhead`;
+        : `${name} on hold at ${hms(L.tcur, true)} · Finish is disabled until you end overhead`;
     }
     else if (state === 'done') sub = 'No report in progress';
     else if (state === 'idle') {
       sub = a.current.active_s_at_mark > 0
-        ? `Session ended. Report #${a.current.index} continues from ${hms(L.tcur, true)} on Start session.`
+        ? `Session ended. ${name} continues from ${hms(L.tcur, true)} on Start session.`
         : `Start a session to begin timing report #${a.current.index}.`;
     } else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
     else sub = `${hms(T - L.tcur, true)} left of ${hms(T)} target`;
