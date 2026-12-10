@@ -24,11 +24,10 @@ SCENARIOS: Dict[str, str] = {
     "break": "On a break",
     "overhead": "In overhead",
     "idle": "Between sessions",
-    "completed": "Assignment completed",
     "away": "Back after time away",
 }
-WEIGHTS = {"marking": 3, "warning": 2, "over": 2, "break": 2, "overhead": 2,
-           "idle": 1.5, "fresh": 1, "completed": 1, "away": 0.5}
+# The random pick, with weights. "fresh" is left out: the welcome popup offers it as its own choice.
+WEIGHTS = {"marking": 3, "warning": 2, "over": 2, "break": 2, "overhead": 2, "idle": 1.5, "away": 0.5}
 
 COURSES = ["ENG 123", "ECE 150", "MTE 100", "SYDE 101", "CIVE 104", "ME 219", "CHE 100",
            "BME 121", "GENE 121", "MSE 211", "NE 111", "ENVE 153"]
@@ -149,13 +148,6 @@ def _build(store: Store, seed: int, scenario: Optional[str], now_s: float) -> Di
 
     if scenario == "fresh":
         created_ago = rng.uniform(1, 20) * MIN
-    elif scenario == "completed":
-        n_total = rng.randint(12, 36)
-        created_ago = rng.uniform(1, 30) * MIN
-        tl.sessions(n_total)
-        tl.wait(rng.uniform(20, 120))
-        tl.add(engine.ASSIGNMENT_COMPLETED)
-        tl.wait(rng.uniform(2, 40) * MIN)
     else:
         graded = rng.randint(3, max(4, n_total - 6))
         today = min(graded, rng.randint(1, 6))

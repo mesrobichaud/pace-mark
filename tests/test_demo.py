@@ -12,7 +12,7 @@ from pacemark.api import build_state, dispatch
 from pacemark.store import Store
 
 STATUS = {"marking": "running", "warning": "running", "over": "running", "break": "break",
-          "overhead": "overhead", "idle": "idle", "fresh": "idle", "completed": "completed", "away": "running"}
+          "overhead": "overhead", "idle": "idle", "fresh": "idle", "away": "running"}
 
 
 class ScenarioTests(unittest.TestCase):
@@ -58,7 +58,8 @@ class ScenarioTests(unittest.TestCase):
     def test_random_pick_covers_the_scenarios(self):
         seen = {scenario.build(Store(Path(tempfile.mkdtemp())), seed, None, time.time())["scenario"]
                 for seed in range(80)}
-        self.assertGreaterEqual(len(seen), 7)
+        self.assertGreaterEqual(len(seen), 6)
+        self.assertNotIn("fresh", seen)  # a new assignment is only started on request
 
 
 class DispatchTests(unittest.TestCase):
