@@ -17,6 +17,7 @@
   --primary-text: #ffffff;
   --good: #2f6b3a;
   --bad: #b4232f;
+  --ring-bad: #b4232f; /* the timer ring's red blocks and the timer inside it */
   --warn: #9a6110;
   --break: #7a6f63;
   --break-strong: #7a6f63;
@@ -50,6 +51,7 @@
     --primary-text: #121110;
     --good: #74c98a;
     --bad: #ff7d87;
+    --ring-bad: #d93a3a; /* deeper than --bad, so it stands apart from the amber blocks */
     --warn: #e8a84a;
     --break: #a89c8e;
     --break-strong: #6d6258;
@@ -77,6 +79,7 @@
   --primary-text: #121110;
   --good: #74c98a;
   --bad: #ff7d87;
+  --ring-bad: #d93a3a;
   --warn: #e8a84a;
   --break: #a89c8e;
   --break-strong: #6d6258;
@@ -286,8 +289,8 @@ legend + * { clear: both; }
 .blk { fill: var(--fill); transition: fill .3s; }
 .blk.on { fill: var(--blk); }
 .blk.now { fill: color-mix(in srgb, var(--blk) 45%, var(--fill)); }
-.blk.red { fill: var(--bad); }
-.blk.red-now { fill: color-mix(in srgb, var(--bad) 50%, var(--blk)); }
+.blk.red { fill: var(--ring-bad); }
+.blk.red-now { fill: color-mix(in srgb, var(--ring-bad) 50%, var(--blk)); }
 .ring-tick { stroke: var(--faint); stroke-width: 1px; stroke-linecap: round; }
 .ring-in { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
 .timer { font-size: 23cqw; font-weight: 600; line-height: 1; letter-spacing: -.02em; font-feature-settings: "tnum"; }
@@ -314,7 +317,8 @@ legend + * { clear: both; }
 .current[data-state="warning"] { --accent: var(--warn); }
 .current[data-state="warning"] .timer { color: var(--warn); }
 .current[data-state="over"] { --accent: var(--bad); }
-.current[data-state="over"] .timer, .current[data-state="over"] .current-sub { color: var(--bad); }
+.current[data-state="over"] .timer { color: var(--ring-bad); }
+.current[data-state="over"] .current-sub { color: var(--bad); }
 .current[data-state="break"] { --accent: var(--break); }
 .current[data-state="overhead"] { --accent: var(--overhead); }
 .current[data-state="break"] .timer, .current[data-state="overhead"] .timer { color: var(--muted); }
