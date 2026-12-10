@@ -246,7 +246,8 @@ legend + * { clear: both; }
 
 /* ---------------------------------------------------------------- current report */
 .current { --accent: var(--primary); padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; border-radius: 22px; }
-.current-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: center; }
+/* Top-aligned, not centred: when a break panel opens below the buttons, nothing above it moves. */
+.current-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: start; }
 .current-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
 /* Progress ring. It fills toward the target, and the timer inside it scales with the ring. */

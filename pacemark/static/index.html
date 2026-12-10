@@ -125,6 +125,20 @@
     </div>
     <div class="current-sub" id="cur-sub"></div>
 
+    <!-- The label and the buttons come before the break and overhead panels, so they stay put when one opens. -->
+    <div class="label-row" id="label-row">
+      <input type="text" id="label-input" class="input input-label" maxlength="120"
+             placeholder="Report label (optional)" aria-label="Report label">
+    </div>
+
+    <div class="actions" id="actions-running">
+      <button type="button" class="btn btn-huge btn-primary" id="btn-finish">Finish Report</button>
+      <button type="button" class="btn btn-huge" id="btn-pause">Pause</button>
+    </div>
+    <div class="actions" id="actions-idle" hidden>
+      <button type="button" class="btn btn-huge btn-primary" id="btn-start">Start Session</button>
+    </div>
+
     <div class="break-panel" id="break-panel" hidden>
       <div class="break-timer-row">
         <span class="break-label">Break</span>
@@ -152,19 +166,6 @@
         <button type="button" class="chip" data-reason="other">Other</button>
       </div>
       <input type="text" id="overhead-note" class="input" maxlength="200" placeholder="Note (optional)">
-    </div>
-
-    <div class="label-row" id="label-row">
-      <input type="text" id="label-input" class="input input-label" maxlength="120"
-             placeholder="Report label (optional)" aria-label="Report label">
-    </div>
-
-    <div class="actions" id="actions-running">
-      <button type="button" class="btn btn-huge btn-primary" id="btn-finish">Finish Report</button>
-      <button type="button" class="btn btn-huge" id="btn-pause">Pause</button>
-    </div>
-    <div class="actions" id="actions-idle" hidden>
-      <button type="button" class="btn btn-huge btn-primary" id="btn-start">Start Session</button>
     </div>
     </div>
     </div>

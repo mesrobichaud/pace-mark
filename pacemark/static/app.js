@@ -847,7 +847,7 @@
     show('done-banner', !completed && a.remaining <= 0);
     show('actions-running', st === 'running' || st === 'break' || st === 'overhead');
     show('actions-idle', st === 'idle');
-    show('label-row', st === 'running' || st === 'idle');
+    show('label-row', !completed); // kept on break and overhead too, so the buttons below it stay put
     show('break-panel', st === 'break');
     show('overhead-panel', st === 'overhead');
     show('btn-overhead', st === 'running');
@@ -1501,7 +1501,7 @@
         if (!e.repeat) doToggleExclude(null);
         break;
       case 'l':
-        if (view.status === 'running' || view.status === 'idle') {
+        if (view.status !== 'completed') {
           e.preventDefault();
           $('label-input').focus();
         }
