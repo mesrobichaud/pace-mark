@@ -1075,7 +1075,7 @@
     show('done-banner', !completed && a.remaining <= 0);
     show('actions-running', st === 'running' || st === 'break' || st === 'overhead');
     show('actions-idle', st === 'idle');
-    show('label-row', st === 'running' || st === 'idle');
+    show('label-row', !completed); // kept on break and overhead too, so the buttons below it stay put
     show('break-panel', st === 'break');
     show('overhead-panel', st === 'overhead');
     show('btn-overhead', st === 'running');
@@ -1128,6 +1128,7 @@
 
     if (completed) renderCompleted(a);
     updateMini();
+    renderMarks(a);
     renderReports(a);
     renderBreaks(a);
     renderExportMenu(a);
@@ -1179,7 +1180,7 @@
         <td>${r.report_index}</td>
         <td class="lbl" title="${esc(hasLabel ? r.label : '')}">${labelCell}</td>
         <td class="num">${hms(r.active_s)}</td>
-        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}</td>
+        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r)}</td>
         <td class="act">${ro ? '' : `
           <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>
           <button type="button" class="icon-btn" data-exclude="${r.report_index}" aria-pressed="${r.excluded}" title="Toggle exclude from statistics">${r.excluded ? 'Include' : 'Exclude'}</button>`}
@@ -1193,6 +1194,65 @@
         inp.focus();
         if (editVal == null) inp.select();
       }
+    }
+  }
+
+  // A small bar centred on the target: left and green when under, right and red when over.
+  function devBar(r) {
+    const T = r.target_s || 1;
+    const w = Math.min(50, (Math.abs(r.deviation_s) / (0.3 * T)) * 50);
+    const cls = r.deviation_s > 0 ? 'neg' : 'pos';
+    return `<span class="devbar" aria-hidden="true"><i class="${cls}" style="width:${w.toFixed(1)}%"></i></span>`;
+  }
+
+  // The per-report blocks under the current card, and the Session average sparkline.
+  const SEGBAR_MAX = 150; // past this the blocks are too thin to tell apart; the Graded meter shows instead
+  function renderMarks(a) {
+    const n = a.n_total;
+    const wrap = $('segbar-wrap');
+    const useBar = n > 0 && n <= SEGBAR_MAX;
+    wrap.hidden = !useBar;
+    $('s-graded-meter-wrap').hidden = useBar;
+    if (useBar) {
+      // Finished, set-aside and current reports in report order, then the ones not started. Report numbers can
+      // run past N (a report labelled "error" leaves its number unused), so blocks are placed by order, not number.
+      const live = a.status !== 'completed' && a.remaining > 0;
+      const aside = a.aside || [];
+      let over = 0;
+      let excl = 0;
+      const marks = a.reports.map((r) => {
+        if (r.excluded) { excl++; return [r.report_index, 'seg-x']; }
+        if (r.deviation_s > 0) { over++; return [r.report_index, 'seg-over']; }
+        return [r.report_index, 'seg-done'];
+      });
+      for (const x of aside) marks.push([x.index, 'seg-aside']);
+      if (live) marks.push([a.current.index, 'seg-cur']);
+      marks.sort((x, y) => x[0] - y[0]);
+      let html = marks.slice(0, n).map(([, cls]) => `<i class="${cls}"></i>`).join('');
+      html += '<i></i>'.repeat(Math.max(0, n - marks.length));
+      const bar = $('segbar');
+      if (bar.dataset.html !== html) {
+        bar.dataset.html = html;
+        bar.innerHTML = html;
+      }
+      bar.classList.toggle('dense', n > 60);
+      const parts = [`${a.graded} of ${n} graded`];
+      if (over) parts.push(`${over} over target`);
+      if (excl) parts.push(`${excl} excluded`);
+      if (aside.length) parts.push(`${aside.length} set aside`);
+      bar.setAttribute('aria-label', parts.join(', '));
+      setVal('segbar-n', parts.slice(1).join(' · '));
+    }
+
+    // last 12 counted reports of this session, scaled so the target sits at 80 % of the height
+    const T = a.target_s;
+    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id && !r.excluded).slice(-12);
+    const spark = $('s-avg-spark');
+    spark.hidden = recent.length < 2 || !T;
+    if (!spark.hidden) {
+      const top = Math.max(T * 1.25, ...recent.map((r) => r.active_s));
+      spark.style.setProperty('--target', `${((100 * T) / top).toFixed(1)}%`);
+      spark.innerHTML = recent.map((r) => `<i class="${r.active_s > T ? 'over' : ''}" style="height:${((100 * r.active_s) / top).toFixed(1)}%"></i>`).join('');
     }
   }
 
@@ -1398,6 +1458,9 @@
     const share = L.onTask >= 1 && L.ovh > 0 ? ` · ${Math.round((100 * L.ovh) / L.onTask)} % of on task` : '';
     setVal('e-overhead-n', `${oc} segment${oc === 1 ? '' : 's'}${share}`);
     setVal('e-breaks', hms(L.brk, true));
+    $('e-st-active').style.flexGrow = Math.max(0, L.active);
+    $('e-st-overhead').style.flexGrow = Math.max(0, L.ovh);
+    $('e-st-break').style.flexGrow = Math.max(0, L.brk);
     const bc = a.closed.break_count;
     setVal('e-breaks-n', `${bc} break${bc === 1 ? '' : 's'}`);
     if (a.sessions.length) {
@@ -1700,7 +1763,7 @@
         if (!e.repeat) doToggleExclude(null);
         break;
       case 'l':
-        if (view.status === 'running' || view.status === 'idle') {
+        if (view.status !== 'completed') {
           e.preventDefault();
           editField('label');
         }

@@ -1,89 +1,89 @@
-/* PaceMark: Apple-style layout with the Graphite palette.
+/* PaceMark: warm Graphite palette, monospace numbers and uppercase monospace labels.
    Light by default. Dark follows the OS unless the Appearance setting picks a theme, which sets data-theme on <html>. */
 
 :root {
-  --bg: #f2f2f7;
+  --bg: #f6f4ef;
   --surface: #ffffff;
-  --surface-2: #f2f2f7;
-  --fill: rgba(120, 120, 128, .12);
-  --fill-2: rgba(120, 120, 128, .2);
-  --border: #d8d8dc;
-  --sep: rgba(60, 60, 67, .18);
-  --text: #1d1d1f;
-  --muted: #6e6e73;
-  --faint: #aeaeb2;
-  --primary: #1d1d1f;
-  --primary-hover: #3a3a3c;
+  --surface-2: #f1eee8;
+  --fill: rgba(60, 48, 30, .07);
+  --fill-2: rgba(60, 48, 30, .13);
+  --border: #e2ddd4;
+  --sep: rgba(40, 32, 20, .12);
+  --text: #1c1b19;
+  --muted: #686359;
+  --faint: #a8a196;
+  --primary: #1c1b19;
+  --primary-hover: #3a3835;
   --primary-text: #ffffff;
-  --good: #3a7d44;
-  --bad: #c4314b;
-  --warn: #b7791f;
-  --break: #6f6c99;
-  --break-strong: #6f6c99;
-  --overhead: #4f8580;
-  --overhead-strong: #42716d;
-  --focus: #6e6e73;
-  --bar: rgba(242, 242, 247, .78);
-  --shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 20px rgba(0, 0, 0, .04);
+  --good: #2f6b3a;
+  --bad: #b4232f;
+  --warn: #9a6110;
+  --break: #7a6f63;
+  --break-strong: #7a6f63;
+  --overhead: #4e7268;
+  --overhead-strong: #456860;
+  --focus: #686359;
+  --bar: rgba(246, 244, 239, .8);
+  --shadow: 0 1px 2px rgba(30, 25, 15, .05), 0 8px 24px rgba(30, 25, 15, .05);
+  --hairline: 1px solid var(--sep);
   --radius: 14px;
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --rounded: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
   color-scheme: light;
 }
 
 /* The dark palette is listed twice: once for "follow the OS", once for "forced dark". */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #000000;
-    --surface: #1c1c1e;
-    --surface-2: #2c2c2e;
-    --fill: rgba(118, 118, 128, .24);
-    --fill-2: rgba(118, 118, 128, .36);
-    --border: #38383a;
-    --sep: rgba(84, 84, 88, .6);
-    --text: #f5f5f7;
-    --muted: #98989f;
-    --faint: #636366;
-    --primary: #f5f5f7;
-    --primary-hover: #d1d1d6;
-    --primary-text: #000000;
-    --good: #6cc581;
-    --bad: #ff6b7f;
-    --warn: #e3a64a;
-    --break: #a19fd0;
-    --break-strong: #5f5c8c;
-    --overhead: #7fbfb8;
-    --overhead-strong: #3f6f6a;
-    --focus: #aeaeb2;
-    --bar: rgba(22, 22, 24, .78);
+    --bg: #0d0d0c;
+    --surface: #181716;
+    --surface-2: #211f1d;
+    --fill: rgba(255, 248, 235, .08);
+    --fill-2: rgba(255, 248, 235, .14);
+    --border: #2e2c29;
+    --sep: rgba(255, 248, 235, .1);
+    --text: #f3f1ec;
+    --muted: #a29d93;
+    --faint: #6b665e;
+    --primary: #f3f1ec;
+    --primary-hover: #d9d5cc;
+    --primary-text: #121110;
+    --good: #74c98a;
+    --bad: #ff7d87;
+    --warn: #e8a84a;
+    --break: #a89c8e;
+    --break-strong: #6d6258;
+    --overhead: #7fb3a6;
+    --overhead-strong: #3f6a60;
+    --focus: #a29d93;
+    --bar: rgba(13, 13, 12, .8);
     --shadow: none;
     color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #000000;
-  --surface: #1c1c1e;
-  --surface-2: #2c2c2e;
-  --fill: rgba(118, 118, 128, .24);
-  --fill-2: rgba(118, 118, 128, .36);
-  --border: #38383a;
-  --sep: rgba(84, 84, 88, .6);
-  --text: #f5f5f7;
-  --muted: #98989f;
-  --faint: #636366;
-  --primary: #f5f5f7;
-  --primary-hover: #d1d1d6;
-  --primary-text: #000000;
-  --good: #6cc581;
-  --bad: #ff6b7f;
-  --warn: #e3a64a;
-  --break: #a19fd0;
-  --break-strong: #5f5c8c;
-  --overhead: #7fbfb8;
-  --overhead-strong: #3f6f6a;
-  --focus: #aeaeb2;
-  --bar: rgba(22, 22, 24, .78);
+  --bg: #0d0d0c;
+  --surface: #181716;
+  --surface-2: #211f1d;
+  --fill: rgba(255, 248, 235, .08);
+  --fill-2: rgba(255, 248, 235, .14);
+  --border: #2e2c29;
+  --sep: rgba(255, 248, 235, .1);
+  --text: #f3f1ec;
+  --muted: #a29d93;
+  --faint: #6b665e;
+  --primary: #f3f1ec;
+  --primary-hover: #d9d5cc;
+  --primary-text: #121110;
+  --good: #74c98a;
+  --bad: #ff7d87;
+  --warn: #e8a84a;
+  --break: #a89c8e;
+  --break-strong: #6d6258;
+  --overhead: #7fb3a6;
+  --overhead-strong: #3f6a60;
+  --focus: #a29d93;
+  --bar: rgba(13, 13, 12, .8);
   --shadow: none;
   color-scheme: dark;
 }
@@ -106,7 +106,7 @@ h2 { font-size: 1rem; }
 a { color: var(--text); }
 .muted { color: var(--muted); }
 .small { font-size: .85rem; }
-.num, .timer, .stat-v, .cell-v, .break-timer { font-family: var(--rounded); font-variant-numeric: tabular-nums; }
+.num, .timer, .stat-v, .cell-v, .break-timer { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
 
 .screen {
   max-width: 1120px;
@@ -272,7 +272,8 @@ legend + * { clear: both; }
 
 /* ---------------------------------------------------------------- current report */
 .current { --accent: var(--primary); padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; border-radius: 22px; }
-.current-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: center; }
+/* Top-aligned, not centred: when a break panel opens below the buttons, nothing above it moves. */
+.current-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: start; }
 .current-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
 /* Progress ring. It fills toward the target, and the timer inside it scales with the ring. */
@@ -410,7 +411,7 @@ legend + * { clear: both; }
 .table th { text-align: left; font-size: .78rem; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: .5px solid var(--sep); }
 .table td { padding: 8px; border-bottom: .5px solid var(--sep); vertical-align: middle; }
 .table tr:last-child td { border-bottom: 0; }
-.table .num { text-align: right; white-space: nowrap; font-family: var(--rounded); }
+.table .num { text-align: right; white-space: nowrap; font-family: var(--mono); }
 .table .act { text-align: right; white-space: nowrap; width: 1%; }
 .table tr.excluded td:first-child, .table tr.excluded td.num { opacity: .5; text-decoration: line-through; }
 .table .lbl { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -434,7 +435,7 @@ legend + * { clear: both; }
 .popover hr { border: 0; border-top: .5px solid var(--sep); margin: 4px 0; width: 100%; }
 
 .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: center; font-size: .8rem; color: var(--muted); }
-kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--sep); border-radius: 5px; background: var(--surface); color: var(--text); box-shadow: 0 1px 0 var(--sep); }
+kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--sep); border-radius: 5px; background: var(--surface); color: var(--text); box-shadow: 0 1px 0 var(--sep); }
 
 /* ---------------------------------------------------------------- modals and toasts */
 .modal {
@@ -457,6 +458,74 @@ kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--s
 .toast { background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 999px; box-shadow: 0 6px 20px rgba(0,0,0,.25); font-weight: 500; pointer-events: auto; animation: toast-in .15s ease-out; }
 .toast-error { background: var(--bad); color: #fff; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* ---------------------------------------------------------------- type: uppercase monospace for labels and headings */
+/* Sans stays for prose and what people type: report labels in tables, reasons, sub-lines, captions. */
+.topbar h1, .topbar-tracker #t-meta, .crumb, .current-title, .state-badge, .head-btn, .btn-huge, .footer .btn,
+.card h2, .group > h2, .stat-k, .table th, .cell-k, .kind, .tag, .legend, .break-label, .chip, .pill, .btn-small,
+.glyph, .segbar-foot, .ring-of, .aside-k, .aside-n {
+  font-family: var(--mono); text-transform: uppercase; letter-spacing: .08em;
+}
+.topbar h1 { font-size: .92rem; }
+.topbar-tracker #t-meta { font-size: .68rem; letter-spacing: .1em; }
+.crumb { font-size: .76rem; }
+.current-title { font-size: 1.3rem; font-weight: 600; letter-spacing: .02em; }
+.state-badge { font-size: .66rem; letter-spacing: .1em; }
+.head-btn { font-size: .74rem; }
+.btn-huge { font-size: .95rem; letter-spacing: .1em; }
+.footer .btn { font-size: .76rem; }
+.card h2, .lists .card h2, .group > h2 { font-size: .72rem; letter-spacing: .12em; color: var(--muted); }
+.stat-k { font-size: .68rem; letter-spacing: .12em; }
+.aside-k { font-size: .66rem; letter-spacing: .12em; font-weight: 500; }
+.aside-item { border-top-width: 1px; }
+.stat-v { font-weight: 500; }
+.timer { font-weight: 500; }
+.table th { font-size: .66rem; letter-spacing: .1em; }
+.cell-k { font-size: .78rem; font-weight: 500; }
+.kind, .tag { font-size: .64rem; letter-spacing: .1em; }
+.legend { font-size: .66rem; }
+.break-label { font-size: .78rem; letter-spacing: .12em; }
+.ring-of { letter-spacing: .1em; }
+.chip, .btn-small, .pill { font-size: .7rem; }
+
+/* hairlines and a slimmer ring */
+.card, .stat, .group-list { border: var(--hairline); }
+.ring-track, .ring-fill { stroke-width: 6px; }
+.ring-tick { stroke-width: 11px; }
+
+/* ---------------------------------------------------------------- data marks */
+/* One block per report, under the current card's actions. */
+.segbar-wrap { display: flex; flex-direction: column; gap: 6px; }
+.segbar { display: flex; gap: 3px; }
+.segbar.dense { gap: 1px; }
+.segbar i { flex: 1; min-width: 0; height: 12px; border-radius: 3px; background: var(--fill-2); }
+.segbar .seg-done { background: var(--text); }
+.segbar .seg-over { background: var(--bad); }
+.segbar .seg-x { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.segbar .seg-aside { background: color-mix(in srgb, var(--text) 30%, transparent); }
+.segbar .seg-cur { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
+.segbar-foot { display: flex; justify-content: space-between; gap: 12px; font-size: .64rem; letter-spacing: .1em; color: var(--muted); }
+
+/* Recent report times in the Session average tile, with a dashed target line. */
+.spark { position: relative; height: 24px; display: flex; align-items: flex-end; gap: 2px; margin-top: 8px; }
+.spark i { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; background: var(--faint); }
+.spark i.over { background: var(--bad); }
+.spark::after { content: ""; position: absolute; left: 0; right: 0; bottom: var(--target, 80%); border-top: 1px dashed var(--muted); }
+
+/* Deviation from target per report, centred on zero. */
+.devbar { position: relative; display: inline-block; width: 48px; height: 6px; margin-left: 8px; vertical-align: middle; border-radius: 3px; background: var(--fill-2); }
+.devbar::before { content: ""; position: absolute; left: 50%; top: -3px; bottom: -3px; border-left: 1px solid var(--muted); }
+.devbar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
+.devbar i.pos { right: 50%; background: var(--good); }
+.devbar i.neg { left: 50%; background: var(--bad); }
+
+/* Wall time split into active, overhead and break, at the top of Elapsed. */
+.stack-row { padding: 14px 16px 6px; }
+.stack { display: flex; gap: 2px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--fill); }
+.stack i { min-width: 0; flex: 0 1 0; }
+.stack .st-active { background: var(--primary); }
+.stack .st-overhead { background: var(--overhead-strong); }
+.stack .st-break { background: var(--break-strong); }
 
 /* ---------------------------------------------------------------- responsive */
 @media (max-width: 1100px) {
