@@ -24,9 +24,13 @@
 }
 .demo-failed #offline-banner { display: none !important; }
 
-/* The welcome popup, shown before the demo starts. */
-.demo-welcome h2 { padding-right: 40px; }
-.demo-welcome .modal-options { margin-top: 16px; }
+/* The welcome popup, shown before the demo starts. At most 80 % of the screen's height: the title
+   and the two buttons stay put, and the text between them scrolls when it doesn't fit. */
+.demo-welcome[open] { display: flex; flex-direction: column; max-height: 80vh; max-height: 80dvh; }
+.demo-welcome h2 { flex: none; padding-right: 40px; }
+.demo-welcome-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.demo-welcome-body p:last-child { margin-bottom: 0; }
+.demo-welcome .modal-options { flex: none; margin-top: 16px; }
 .demo-close {
   position: absolute; top: 14px; right: 14px;
   width: 30px; height: 30px; border: 0; border-radius: 50%;

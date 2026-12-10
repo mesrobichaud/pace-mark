@@ -456,7 +456,8 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 .modal {
   border: 0; border-radius: 18px; padding: 20px 22px;
   background: var(--surface); color: var(--text);
-  width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px);
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); /* dvh: the visible height on phones */
   box-shadow: 0 24px 60px rgba(0,0,0,.3);
 }
 .modal-wide { width: min(680px, calc(100vw - 32px)); }
