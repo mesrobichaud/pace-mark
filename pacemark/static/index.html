@@ -119,10 +119,10 @@
 
     <div class="current-grid">
     <div class="ring" id="cur-ring">
+      <!-- app.js draws one block per few seconds of the target into #cur-blocks -->
       <svg viewBox="0 0 120 120" aria-hidden="true">
-        <circle class="ring-track" cx="60" cy="60" r="52" fill="none" stroke-width="9"/>
-        <circle class="ring-fill" id="cur-progress" cx="60" cy="60" r="52" fill="none" stroke-width="9" stroke-linecap="round" stroke-dasharray="326.73" stroke-dashoffset="326.73"/>
-        <circle class="ring-tick" id="cur-warn-mark" cx="60" cy="60" r="52" fill="none" stroke-width="9" stroke-dasharray="1.2 326.73"/>
+        <g id="cur-blocks"></g>
+        <line class="ring-tick" id="cur-warn-mark" x1="60" y1="1" x2="60" y2="3.5"/>
       </svg>
       <div class="ring-in">
         <div class="timer" id="cur-timer" aria-live="off">00:00</div>
