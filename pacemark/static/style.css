@@ -467,5 +467,4 @@ kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--s
 .confirm-btn[data-mode="save"] { background: var(--primary); color: var(--primary-text); }
 .confirm-btn[data-mode="save"]:hover { background: var(--primary-hover); }
 .confirm-btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
-.input.is-saved { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--good) 55%, transparent); cursor: text; }
-.input.is-saved:focus { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--good) 55%, transparent), 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+.input.is-saved { cursor: text; } /* the ✎ button marks a saved field; no border */
