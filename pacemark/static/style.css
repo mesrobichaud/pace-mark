@@ -178,6 +178,32 @@ a { color: var(--text); }
 }
 .tool-btn:hover { background: var(--fill); }
 
+/* Compact bar under the toolbar, shown while the current card's buttons are scrolled out of view.
+   Absolutely placed, so showing it never shifts the page. */
+.minibar {
+  --accent: var(--text);
+  position: absolute; left: 0; right: 0; top: 100%;
+  background: var(--bg); /* solid: a blur can't nest inside the toolbar's own blur */
+  border-bottom: .5px solid var(--sep);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .06);
+  opacity: 0; transform: translateY(-6px); visibility: hidden;
+  transition: opacity .15s, transform .15s, visibility 0s .15s;
+}
+.minibar.is-shown { opacity: 1; transform: none; visibility: visible; transition: opacity .15s, transform .15s; }
+.minibar-in { max-width: 1120px; margin: 0 auto; padding: 8px 16px; box-sizing: border-box; display: flex; align-items: center; gap: 10px; }
+.mini-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
+.mini-timer { font-size: 1.15rem; font-weight: 600; color: var(--accent); }
+.mini-of { color: var(--muted); font-size: .85rem; }
+.mini-title { flex: 1; min-width: 0; margin-left: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini-actions { display: flex; gap: 8px; flex: none; }
+.mini-actions .btn { min-width: 88px; min-height: 34px; }
+.minibar[data-state="warning"] { --accent: var(--warn); }
+.minibar[data-state="over"] { --accent: var(--bad); }
+.minibar[data-state="break"] { --accent: var(--break); }
+.minibar[data-state="overhead"] { --accent: var(--overhead); }
+#mini-pause.is-resume { background: var(--break-strong); color: #fff; }
+#mini-pause.is-end-overhead { background: var(--overhead-strong); color: #fff; }
+
 /* ---------------------------------------------------------------- cards */
 .card { background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px 18px; }
 .card > h2 { margin-bottom: 12px; }
@@ -272,6 +298,9 @@ legend + * { clear: both; }
 .current-sub { min-height: 1.4em; font-size: 1rem; color: var(--muted); }
 .current-sub strong { color: var(--text); }
 
+/* On pace: --pace (0–100 %, set by app.js) rises toward the warning threshold, fading neutral into yellow */
+.current[data-state="neutral"] { --accent: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--primary)); }
+.current[data-state="neutral"] .timer { color: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--text)); }
 .current[data-state="warning"] { --accent: var(--warn); }
 .current[data-state="warning"] .timer { color: var(--warn); }
 .current[data-state="over"] { --accent: var(--bad); }
@@ -303,6 +332,19 @@ legend + * { clear: both; }
 .head-btn:hover { background: color-mix(in srgb, var(--overhead) 12%, transparent); }
 
 .label-row { display: flex; }
+
+/* Set aside (#20): a head button beside + Overhead, and the list of set-aside reports under the actions. */
+.head-btn + .head-btn { margin-left: 0; }
+#btn-aside { color: var(--muted); }
+#btn-aside:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+#btn-aside:disabled { opacity: .45; cursor: not-allowed; }
+.aside-list { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.aside-k { margin: 0; font-size: .8rem; font-weight: 600; color: var(--muted); }
+.aside-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.aside-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 6px 0; border-top: .5px solid var(--sep); }
+.aside-n { color: var(--muted); }
+.aside-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aside-t { font-weight: 600; }
 
 .actions { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 10px; }
 #actions-idle { grid-template-columns: minmax(0, 1fr); }
@@ -421,7 +463,7 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 /* Sans stays for prose and what people type: report labels in tables, reasons, sub-lines, captions. */
 .topbar h1, .topbar-tracker #t-meta, .crumb, .current-title, .state-badge, .head-btn, .btn-huge, .footer .btn,
 .card h2, .group > h2, .stat-k, .table th, .cell-k, .kind, .tag, .legend, .break-label, .chip, .pill, .btn-small,
-.glyph, .segbar-foot, .ring-of {
+.glyph, .segbar-foot, .ring-of, .aside-k, .aside-n {
   font-family: var(--mono); text-transform: uppercase; letter-spacing: .08em;
 }
 .topbar h1 { font-size: .92rem; }
@@ -434,6 +476,8 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 .footer .btn { font-size: .76rem; }
 .card h2, .lists .card h2, .group > h2 { font-size: .72rem; letter-spacing: .12em; color: var(--muted); }
 .stat-k { font-size: .68rem; letter-spacing: .12em; }
+.aside-k { font-size: .66rem; letter-spacing: .12em; font-weight: 500; }
+.aside-item { border-top-width: 1px; }
 .stat-v { font-weight: 500; }
 .timer { font-weight: 500; }
 .table th { font-size: .66rem; letter-spacing: .1em; }
@@ -458,6 +502,7 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 .segbar .seg-done { background: var(--text); }
 .segbar .seg-over { background: var(--bad); }
 .segbar .seg-x { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.segbar .seg-aside { background: color-mix(in srgb, var(--text) 30%, transparent); }
 .segbar .seg-cur { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
 .segbar-foot { display: flex; justify-content: space-between; gap: 12px; font-size: .64rem; letter-spacing: .1em; color: var(--muted); }
 
@@ -498,6 +543,8 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 }
 @media (max-width: 560px) {
   .screen { padding: 12px 12px 32px; gap: 24px; }
+  .minibar-in { padding: 8px 12px; }
+  .mini-of { display: none; }
   .topbar { margin-top: -12px; }
   .crumb span { display: none; }
   .card { padding: 14px; }
@@ -516,3 +563,18 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* ---------------------------------------------------------------- text fields with a save (✓) / edit (✎) button */
+.confirm-field { position: relative; display: flex; }
+.confirm-field .input { padding-right: 46px; }
+.confirm-btn {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  width: 30px; height: 30px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.confirm-btn[hidden] { display: none; }
+.confirm-btn:hover { background: var(--fill); color: var(--text); }
+.confirm-btn[data-mode="save"] { background: var(--primary); color: var(--primary-text); }
+.confirm-btn[data-mode="save"]:hover { background: var(--primary-hover); }
+.confirm-btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.input.is-saved { cursor: text; } /* the ✎ button marks a saved field; no border */

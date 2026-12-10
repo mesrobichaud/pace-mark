@@ -162,12 +162,13 @@
     const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
     const ovh = a.closed.overhead_s + ohCur;
     // When r = 0, time after the last report belongs to no report and is not counted. The summary does the same.
-    const active = a.closed.active_finished_s + (a.in_progress ? tcur : 0);
+    const asideActive = (a.closed.aside_active_s || 0);
+    const active = a.closed.active_finished_s + asideActive + (a.in_progress ? tcur : 0);
     const onTask = active + ovh;
     const over = Math.max(0, tcur - a.target_s);
-    const balance = a.balance_completed_s - (a.in_progress ? over : 0);
+    const balance = a.balance_completed_s + (a.balance_aside_s || 0) - (a.in_progress ? over : 0);
     const remaining = Math.max(0, a.remaining);
-    const projLeft = Math.max(0, remaining * a.pace_s - (a.in_progress ? tcur : 0));
+    const projLeft = Math.max(0, remaining * a.pace_s - asideActive - (a.in_progress ? tcur : 0));
     const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
     const sessOverhead = a.stats.session_overhead_s + ohCur;
@@ -180,6 +181,50 @@
   // ------------------------------------------------------------------ optimistic updates
   function recomputeRemaining(a) {
     a.remaining = a.n_total - a.graded;
+    a.open_count = a.n_total - a.graded - (a.aside || []).length;
+  }
+  const UNTOUCHED_S = 10; // as in the engine: a new report this short, with no label or breaks, is dropped on pick up
+  const newCurrent = (index, t, merge) => ({
+    index, label: '', started: true, active_s_at_mark: 0, mark_ms: t,
+    origin: 'new', picked_active_s: 0, merge_on_undo: merge, untouched_ok: true,
+  });
+  // As the engine's _next_index: removed ("error") reports don't use up a number.
+  function nextIndex(a) {
+    const used = a.reports.map((r) => r.report_index);
+    return Math.max(0, ...used, ...a.aside.map((x) => x.index)) + 1;
+  }
+  // A finished report labelled "error" is removed, as in the engine: not graded, and its time counts as a break.
+  const isErrorLabel = (label) => String(label || '').trim().toLowerCase() === 'error';
+  function moveBreakTime(a, r, sign) {
+    a.closed.break_s += sign * r.active_s;
+    if (a.stats && r.session_id === a.stats.session_id) a.stats.session_break_s += sign * r.active_s;
+  }
+  function discardReport(a, r) {
+    a.reports.splice(a.reports.indexOf(r), 1);
+    (a.discarded = a.discarded || []).push(r);
+    a.graded -= 1;
+    a.closed.active_finished_s -= r.active_s;
+    a.balance_completed_s -= r.target_s - r.active_s;
+    if (r.excluded) a.excluded -= 1;
+    moveBreakTime(a, r, 1);
+    recomputeRemaining(a);
+  }
+  // Set-aside list bookkeeping, mirroring the engine's _park and _pick.
+  function parkCurrent(a, active) {
+    const c = a.current;
+    a.aside.push({ index: c.index, label: c.label || '', active_s: active, break_s_within: 0 });
+    a.aside.sort((x, y) => x.index - y.index);
+    a.closed.aside_active_s = (a.closed.aside_active_s || 0) + active;
+    a.balance_aside_s = (a.balance_aside_s || 0) - Math.max(0, active - a.target_s);
+  }
+  function pickAside(a, entry, t, origin) {
+    a.aside = a.aside.filter((x) => x !== entry);
+    a.closed.aside_active_s -= entry.active_s;
+    a.balance_aside_s += Math.max(0, entry.active_s - a.target_s);
+    a.current = {
+      index: entry.index, label: entry.label, started: true, active_s_at_mark: entry.active_s, mark_ms: t,
+      origin, picked_active_s: entry.active_s, merge_on_undo: false, untouched_ok: true,
+    };
   }
 
   function applyOptimistic(a, ev) {
@@ -230,6 +275,7 @@
       a.status = 'idle';
     };
 
+    if (!a.aside) a.aside = [];
     switch (ev.event_type) {
       case 'SESSION_START':
         if (a.status !== 'idle') return;
@@ -252,6 +298,7 @@
         a.current.active_s_at_mark = tcurAt();
         a.current.mark_ms = null;
         a.status = 'break';
+        a.current.untouched_ok = false;
         const idx = a.breaks.length + 1;
         a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.break_count += 1;
@@ -264,6 +311,7 @@
         a.current.active_s_at_mark = tcurAt();
         a.current.mark_ms = null;
         a.status = 'overhead';
+        a.current.untouched_ok = false;
         const idx = a.overhead.length + 1;
         a.open_overhead = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.overhead_count += 1;
@@ -297,23 +345,78 @@
         a.graded += 1;
         a.closed.active_finished_s += act;
         a.balance_completed_s += a.target_s - act;
-        a.current = { index: c.index + 1, label: '', started: true, active_s_at_mark: 0, mark_ms: t };
+        if (isErrorLabel(label)) discardReport(a, a.reports[a.reports.length - 1]);
+        if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true);
+        else if (a.aside.length) pickAside(a, a.aside[0], t, 'auto'); // no new report left
+        else a.current = newCurrent(c.index + 1, t, true);
         recomputeRemaining(a);
         break;
       }
       case 'REPORT_UNDONE': {
-        if (!a.reports.length) return;
-        const last = a.reports.pop();
+        // Reopen the most recently finished report, including one removed by the "error" label.
+        const fin = (r) => Date.parse(r.finish_ts);
+        let last = a.reports[a.reports.length - 1];
+        const gone = (a.discarded || []).reduce((m, r) => (!m || fin(r) > fin(m) ? r : m), null);
+        const wasGone = gone && (!last || fin(gone) > fin(last));
+        if (wasGone) last = gone;
+        if (!last) return;
         const c = a.current;
-        const lastLabel = last.label === String(last.report_index) ? '' : last.label;
-        a.current = {
-          index: last.report_index, label: lastLabel || c.label, started: true,
-          active_s_at_mark: last.active_s + tcurAt(), mark_ms: c.mark_ms != null ? t : null,
-        };
-        a.graded -= 1;
-        a.closed.active_finished_s -= last.active_s;
-        a.balance_completed_s -= last.target_s - last.active_s;
-        if (last.excluded) a.excluded -= 1;
+        const lastLabel = wasGone || last.label === String(last.report_index) ? '' : last.label;
+        const running = c.mark_ms != null;
+        if (c.merge_on_undo) {
+          a.current = {
+            index: last.report_index, label: lastLabel || c.label, started: true,
+            active_s_at_mark: last.active_s + tcurAt(), mark_ms: running ? t : null,
+            origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+          };
+        } else {
+          // The current report goes (back) to the set-aside list; after an automatic pick up, the time since
+          // then still belongs to the undone report.
+          let tc = tcurAt();
+          let extra = 0;
+          if (c.origin === 'auto') {
+            extra = tc - c.picked_active_s;
+            tc = c.picked_active_s;
+          }
+          parkCurrent(a, tc);
+          a.current = {
+            index: last.report_index, label: lastLabel, started: true, active_s_at_mark: last.active_s + extra,
+            mark_ms: running ? t : null, origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+          };
+        }
+        if (wasGone) {
+          a.discarded.splice(a.discarded.indexOf(last), 1);
+          moveBreakTime(a, last, -1);
+        } else {
+          a.reports.pop();
+          a.graded -= 1;
+          a.closed.active_finished_s -= last.active_s;
+          a.balance_completed_s -= last.target_s - last.active_s;
+          if (last.excluded) a.excluded -= 1;
+        }
+        recomputeRemaining(a);
+        break;
+      }
+      case 'REPORT_SET_ASIDE': {
+        if (a.status !== 'running' || a.n_total - a.graded - a.aside.length < 2) return;
+        parkCurrent(a, tcurAt());
+        a.current = newCurrent(nextIndex(a), t, false);
+        recomputeRemaining(a);
+        break;
+      }
+      case 'REPORT_PICKED_UP': {
+        if (a.status !== 'running') return;
+        const entry = a.aside.find((x) => x.index === p.report_index);
+        if (!entry) return;
+        const c = a.current;
+        const tc = tcurAt();
+        const untouched = c.origin === 'new' && !c.label && tc < UNTOUCHED_S && c.untouched_ok;
+        if (!untouched) parkCurrent(a, tc);
+        pickAside(a, entry, t, 'picked');
+        if (untouched) {
+          a.current.active_s_at_mark += tc;
+          a.current.picked_active_s += tc;
+        }
         recomputeRemaining(a);
         break;
       }
@@ -331,6 +434,7 @@
         } else {
           const r = a.reports.find((x) => x.report_index === p.report_index);
           if (r) r.label = label || String(r.report_index);
+          if (r && isErrorLabel(label)) discardReport(a, r);
         }
         break;
       }
@@ -533,11 +637,18 @@
     const input = $('label-input');
     const label = input.value.trim();
     const idx = a.current.index;
+    // an unsaved draft still applies, including a saved label that was cleared but not confirmed
+    if (!label && a.current.label) sendEvent('REPORT_LABELED', { report_index: 'current', label: '' });
     sendEvent('REPORT_FINISHED', label ? { label } : {});
     input.value = '';
     lsSet(LS_LABEL, null);
     const r = view.reports[view.reports.length - 1];
-    toast(`Finished #${idx}` + (r && r.report_index === idx ? ` in ${hms(r.active_s)}` : ''), null, 1800);
+    if (isErrorLabel(label)) {
+      toast(`Removed #${idx}: labelled "error", so it is not graded and its time counts as a break. Undo brings it back.`, null, 5000);
+      return;
+    }
+    toast(`Finished #${idx}` + (r && r.report_index === idx ? ` in ${hms(r.active_s)}` : '')
+      + (view.current.origin === 'auto' ? `. No new reports left: continuing set-aside #${view.current.index}.` : ''), null, 3000);
   }
   function doPauseToggle() {
     const a = view;
@@ -553,7 +664,8 @@
       const d = breakDraft();
       const payload = {};
       if (d.reason) payload.reason = d.reason;
-      if (d.note) payload.note = d.note;
+      const note = draftNote(d);
+      if (note) payload.note = note;
       sendEvent('BREAK_END', payload);
       lsSet(LS_BREAK, null);
     }
@@ -568,19 +680,55 @@
       const d = overheadDraft();
       const payload = {};
       if (d.reason) payload.reason = d.reason;
-      if (d.note) payload.note = d.note;
+      const note = draftNote(d);
+      if (note) payload.note = note;
       sendEvent('OVERHEAD_END', payload);
       lsSet(LS_OVERHEAD, null);
     } else if (a.status === 'break') {
       toast('Resume from the break before starting overhead (Space).');
     }
   }
+  // Keep a typed but unsaved label with the report it belongs to before switching away from it.
+  function saveLabelDraft() {
+    const input = $('label-input');
+    const label = input.value.trim();
+    if (label && label !== view.current.label) sendEvent('REPORT_LABELED', { report_index: 'current', label });
+    input.value = '';
+    lsSet(LS_LABEL, null);
+  }
+  function doSetAside() {
+    const a = view;
+    if (!a || a.status !== 'running') {
+      toast('Set aside is available while timing.');
+      return;
+    }
+    if (a.open_count < 2) {
+      toast('No other report left to start. Finish this one or pick up a set-aside report.');
+      return;
+    }
+    const idx = a.current.index;
+    saveLabelDraft();
+    sendEvent('REPORT_SET_ASIDE');
+    toast(`Set aside #${idx}. Now on #${view.current.index}.`);
+  }
+  function doPickUp(idx) {
+    const a = view;
+    if (!a || a.status !== 'running') {
+      toast('Pick up is available while timing. Resume or start a session first.');
+      return;
+    }
+    const prev = a.current.index;
+    saveLabelDraft();
+    sendEvent('REPORT_PICKED_UP', { report_index: idx });
+    const parked = view.aside.some((x) => x.index === prev);
+    toast(`Picked up #${idx}` + (parked ? `. #${prev} is set aside.` : '.'));
+  }
+
   function doUndo() {
     const a = view;
-    if (!a || a.status === 'completed' || !a.reports.length) return;
-    const k = a.reports[a.reports.length - 1].report_index;
+    if (!a || a.status === 'completed' || !(a.reports.length || (a.discarded || []).length)) return;
     sendEvent('REPORT_UNDONE');
-    toast(`Undid report #${k}`);
+    toast(`Undid report #${view.current.index}`);
   }
   function doToggleExclude(idx) {
     const a = view;
@@ -611,13 +759,93 @@
     const d = lsGet(SEG[kind].ls, null);
     if (d && d.key === segKey(kind)) return d;
     const o = view && view[SEG[kind].open];
-    return { key: segKey(kind), reason: (o && o.reason) || '', note: (o && o.note) || '' };
+    return { key: segKey(kind), reason: (o && o.reason) || '', note: (o && o.note) || '', text: null };
   }
   function setSegDraft(kind, patch) {
     lsSet(SEG[kind].ls, Object.assign(segDraft(kind), patch, { key: segKey(kind) }));
   }
   const breakDraft = () => segDraft('break');
   const overheadDraft = () => segDraft('overhead');
+  // `note` is the saved note and `text` is unsaved typing; ending the segment applies the typing too
+  const draftNote = (d) => (d.text != null ? d.text.trim() : d.note);
+
+  // ------------------------------------------------------------------ text fields with a save (✓) / edit (✎) button
+  // Typing is a draft until saved with ✓ or Enter. A saved field locks and shows ✎ to edit it again;
+  // Esc just leaves the field, keeping the draft. The report label is saved as a REPORT_LABELED event for the current
+  // report; notes are saved into the segment draft and sent when the break or overhead ends.
+  function labelDraft() {
+    const ld = lsGet(LS_LABEL, null);
+    return ld && view && ld.id === view.id && ld.index === view.current.index ? ld.text : null;
+  }
+  const FIELDS = {
+    label: {
+      input: 'label-input', btn: 'label-btn', what: 'label',
+      saved: () => (view && view.current.label) || '',
+      draft: labelDraft,
+      setDraft: (text) => lsSet(LS_LABEL, text == null || !view ? null : { id: view.id, index: view.current.index, text }),
+      save: (val) => sendEvent('REPORT_LABELED', { report_index: 'current', label: val }),
+    },
+    break: {
+      input: 'break-note', btn: 'break-note-btn', what: 'break note',
+      saved: () => breakDraft().note,
+      draft: () => breakDraft().text,
+      setDraft: (text) => setSegDraft('break', { text }),
+      save: (val) => setSegDraft('break', { note: val }),
+    },
+    overhead: {
+      input: 'overhead-note', btn: 'overhead-note-btn', what: 'overhead note',
+      saved: () => overheadDraft().note,
+      draft: () => overheadDraft().text,
+      setDraft: (text) => setSegDraft('overhead', { text }),
+      save: (val) => setSegDraft('overhead', { note: val }),
+    },
+  };
+  const FIELD_OF = { 'label-input': 'label', 'break-note': 'break', 'overhead-note': 'overhead' };
+  const editing = {}; // field key -> unlocked by ✎ while it holds a saved value
+
+  function renderField(key) {
+    const f = FIELDS[key];
+    const inp = $(f.input);
+    const btn = $(f.btn);
+    const saved = f.saved();
+    if (document.activeElement !== inp) {
+      editing[key] = false;
+      const d = f.draft();
+      const want = d != null ? d : saved;
+      if (inp.value !== want) inp.value = want;
+    }
+    const dirty = inp.value.trim() !== saved;
+    const locked = !!saved && !dirty && !editing[key];
+    inp.readOnly = locked;
+    inp.classList.toggle('is-saved', locked);
+    const mode = locked ? 'edit' : dirty || (editing[key] && saved) ? 'save' : '';
+    btn.hidden = !mode;
+    if (btn.dataset.mode !== mode) {
+      btn.dataset.mode = mode;
+      btn.innerHTML = mode === 'edit' ? PENCIL : mode === 'save' ? CHECK : '';
+      btn.setAttribute('aria-label', mode === 'edit' ? `Edit ${f.what}` : `Save ${f.what}`);
+      btn.title = mode === 'edit' ? `Edit ${f.what}` : `Save ${f.what} (Enter)`;
+    }
+  }
+  function saveField(key) {
+    const f = FIELDS[key];
+    const inp = $(f.input);
+    const val = inp.value.trim();
+    editing[key] = false;
+    f.setDraft(null);
+    inp.value = val;
+    if (val !== f.saved()) f.save(val);
+    inp.blur();
+    renderField(key);
+  }
+  function editField(key) {
+    const inp = $(FIELDS[key].input);
+    editing[key] = true;
+    inp.focus();
+    renderField(key);
+    const n = inp.value.length;
+    inp.setSelectionRange(n, n);
+  }
 
   // ------------------------------------------------------------------ gap recovery (FR-18)
   function writeHeartbeat() {
@@ -851,6 +1079,11 @@
     show('break-panel', st === 'break');
     show('overhead-panel', st === 'overhead');
     show('btn-overhead', st === 'running');
+    show('btn-aside', st === 'running');
+    const asideBtn = $('btn-aside');
+    asideBtn.disabled = (a.open_count || 0) < 2;
+    asideBtn.title = asideBtn.disabled ? 'No other report left to start' : 'Keep this report\'s time and start the next one';
+    renderAside(a);
     show('completed-panel', completed);
     show('cur-timer', !completed);
     show('cur-sub', !completed);
@@ -866,7 +1099,7 @@
     pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
     pause.title = st === 'overhead' ? 'O' : 'Space / B';
     $('btn-start').disabled = st !== 'idle';
-    $('btn-undo').disabled = completed || !a.reports.length;
+    $('btn-undo').disabled = completed || !(a.reports.length || (a.discarded || []).length);
     $('btn-exclude').disabled = completed || !a.reports.length;
     const last = a.reports[a.reports.length - 1];
     $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
@@ -878,27 +1111,23 @@
       document.querySelectorAll('#break-reasons .chip').forEach((b) => {
         b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
       });
-      const note = $('break-note');
-      if (document.activeElement !== note) note.value = d.note || '';
+      renderField('break');
     }
     if (st === 'overhead') {
       const d = overheadDraft();
       document.querySelectorAll('#overhead-reasons .chip').forEach((b) => {
         b.setAttribute('aria-pressed', String(b.dataset.reason === d.reason));
       });
-      const note = $('overhead-note');
-      if (document.activeElement !== note) note.value = d.note || '';
+      renderField('overhead');
     }
     if (st === 'idle') {
       $('btn-start').textContent = 'Start Session';
     }
 
-    // the label draft is kept across reloads
-    const ld = lsGet(LS_LABEL, null);
-    const li = $('label-input');
-    if (document.activeElement !== li && !li.value && ld && ld.id === a.id && ld.index === a.current.index) li.value = ld.text || '';
+    renderField('label'); // an unsaved label draft is kept across reloads
 
     if (completed) renderCompleted(a);
+    updateMini();
     renderMarks(a);
     renderReports(a);
     renderBreaks(a);
@@ -926,6 +1155,7 @@
       </div>`;
   }
 
+  const CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg>';
   const PENCIL = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2z"/><path d="M10 4l2 2"/></svg>';
 
   function renderReports(a) {
@@ -984,20 +1214,22 @@
     wrap.hidden = !useBar;
     $('s-graded-meter-wrap').hidden = useBar;
     if (useBar) {
-      const byIdx = new Map(a.reports.map((r) => [r.report_index, r]));
+      // Finished, set-aside and current reports in report order, then the ones not started. Report numbers can
+      // run past N (a report labelled "error" leaves its number unused), so blocks are placed by order, not number.
       const live = a.status !== 'completed' && a.remaining > 0;
+      const aside = a.aside || [];
       let over = 0;
       let excl = 0;
-      let html = '';
-      for (let i = 1; i <= n; i++) {
-        const r = byIdx.get(i);
-        let cls = '';
-        if (r && r.excluded) { cls = 'seg-x'; excl++; }
-        else if (r && r.deviation_s > 0) { cls = 'seg-over'; over++; }
-        else if (r) cls = 'seg-done';
-        else if (live && i === a.current.index) cls = 'seg-cur';
-        html += cls ? `<i class="${cls}"></i>` : '<i></i>';
-      }
+      const marks = a.reports.map((r) => {
+        if (r.excluded) { excl++; return [r.report_index, 'seg-x']; }
+        if (r.deviation_s > 0) { over++; return [r.report_index, 'seg-over']; }
+        return [r.report_index, 'seg-done'];
+      });
+      for (const x of aside) marks.push([x.index, 'seg-aside']);
+      if (live) marks.push([a.current.index, 'seg-cur']);
+      marks.sort((x, y) => x[0] - y[0]);
+      let html = marks.slice(0, n).map(([, cls]) => `<i class="${cls}"></i>`).join('');
+      html += '<i></i>'.repeat(Math.max(0, n - marks.length));
       const bar = $('segbar');
       if (bar.dataset.html !== html) {
         bar.dataset.html = html;
@@ -1007,6 +1239,7 @@
       const parts = [`${a.graded} of ${n} graded`];
       if (over) parts.push(`${over} over target`);
       if (excl) parts.push(`${excl} excluded`);
+      if (aside.length) parts.push(`${aside.length} set aside`);
       bar.setAttribute('aria-label', parts.join(', '));
       setVal('segbar-n', parts.slice(1).join(' · '));
     }
@@ -1020,6 +1253,23 @@
       const top = Math.max(T * 1.25, ...recent.map((r) => r.active_s));
       spark.style.setProperty('--target', `${((100 * T) / top).toFixed(1)}%`);
       spark.innerHTML = recent.map((r) => `<i class="${r.active_s > T ? 'over' : ''}" style="height:${((100 * r.active_s) / top).toFixed(1)}%"></i>`).join('');
+    }
+  }
+
+  function renderAside(a) {
+    const list = a.aside || [];
+    $('aside-list').hidden = !list.length || a.status === 'completed';
+    const can = a.status === 'running';
+    const html = list.map((x) => `<li class="aside-item">
+        <span class="aside-n num">#${x.index}</span>
+        <span class="aside-l">${x.label ? esc(x.label) : '<span class="muted">—</span>'}</span>
+        <span class="aside-t num">${hms(x.active_s)}</span>
+        <button type="button" class="btn btn-small" data-pickup="${x.index}"${can ? '' : ' disabled title="Available while timing"'}>Pick up</button>
+      </li>`).join('');
+    const ul = $('aside-items');
+    if (ul.dataset.html !== html) {
+      ul.dataset.html = html;
+      ul.innerHTML = html;
     }
   }
 
@@ -1117,11 +1367,15 @@
     else state = 'neutral';
     const cur = $('current');
     if (cur.dataset.state !== state) cur.dataset.state = state;
+    // while on pace, the accent fades from neutral toward the warning colour (see style.css)
+    const pace = `${state === 'neutral' && warnAt > 0 ? Math.min(100, Math.round((100 * L.tcur) / warnAt)) : 0}%`;
+    if (cur.style.getPropertyValue('--pace') !== pace) cur.style.setProperty('--pace', pace);
 
-    const label = a.current.label ? ` · ${a.current.label}` : '';
+    // A saved label names the report; without one, its number does.
+    const name = a.current.label || `Report #${a.current.index}`;
     const title = state === 'completed' ? 'Assignment completed'
       : allDone ? 'All reports graded'
-        : `Report #${a.current.index}${label}`;
+        : name;
     setVal('cur-title', title);
     const badge = {
       completed: `Completed ${dateOf(a.completed_ts)}`, break: 'On break', overhead: 'Overhead',
@@ -1131,6 +1385,12 @@
     setVal('cur-badge', badge);
     const timerText = hms(L.tcur, true);
     setVal('cur-timer', timerText);
+    setVal('mini-timer', timerText);
+    setVal('mini-of', allDone ? '' : `/ ${hms(T)}`);
+    setVal('mini-title', title);
+    const mini = $('minibar');
+    if (mini.dataset.state !== state) mini.dataset.state = state;
+    updateMini();
     $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
     setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
     const frac = T > 0 ? Math.min(1, L.tcur / T) : 0;
@@ -1141,15 +1401,15 @@
 
     let sub = '';
     if (state === 'completed') sub = '';
-    else if (state === 'break') sub = `Report #${a.current.index} paused at ${hms(L.tcur, true)} · Finish is disabled until you resume`;
+    else if (state === 'break') sub = `${name} paused at ${hms(L.tcur, true)} · Finish is disabled until you resume`;
     else if (state === 'overhead') {
       sub = allDone ? 'All reports graded · overhead is recorded separately'
-        : `Report #${a.current.index} on hold at ${hms(L.tcur, true)} · Finish is disabled until you end overhead`;
+        : `${name} on hold at ${hms(L.tcur, true)} · Finish is disabled until you end overhead`;
     }
     else if (state === 'done') sub = 'No report in progress';
     else if (state === 'idle') {
       sub = a.current.active_s_at_mark > 0
-        ? `Session ended. Report #${a.current.index} continues from ${hms(L.tcur, true)} on Start session.`
+        ? `Session ended. ${name} continues from ${hms(L.tcur, true)} on Start session.`
         : `Start a session to begin timing report #${a.current.index}.`;
     } else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
     else sub = `${hms(T - L.tcur, true)} left of ${hms(T)} target`;
@@ -1254,7 +1514,9 @@
     if (!a || a.status === 'completed') return;
     const body = $('complete-body');
     const acts = $('complete-actions');
-    const sess = a.open_session ? '<p class="muted">The current session will be ended.</p>' : '';
+    const nAside = (a.aside || []).length;
+    const sess = (a.open_session ? '<p class="muted">The current session will be ended.</p>' : '')
+      + (nAside ? `<p><strong>${nAside} report${nAside === 1 ? ' is' : 's are'} still set aside</strong> and will not count as graded.</p>` : '');
     if (a.remaining > 0) {
       body.innerHTML = `<p><strong>${a.remaining} of ${a.n_total}</strong> reports have not been graded.</p>
         <p>Set N to the number graded (${a.graded}) so the summary reflects the work actually done, or keep N = ${a.n_total}.
@@ -1454,16 +1716,16 @@
     const tgt = e.target;
 
     if (isTextField(tgt)) {
+      const field = FIELD_OF[tgt.id];
       if (e.key === 'Escape') {
         if (tgt.dataset && tgt.dataset.edit) return; // inline label edit handles its own Esc
         e.preventDefault();
-        tgt.blur();
-      } else if (e.key === 'Enter' && !e.isComposing && tgt.id === 'label-input') {
-        e.preventDefault();
-        if (!e.repeat) doFinish();
-      } else if (e.key === 'Enter' && (tgt.id === 'break-note' || tgt.id === 'overhead-note')) {
-        e.preventDefault();
-        tgt.blur();
+        tgt.blur(); // unsaved text stays as a draft, still marked by ✓
+      } else if (e.key === 'Enter' && !e.isComposing && field) {
+        e.preventDefault(); // Enter saves the field; a second Enter, outside it, finishes the report
+        if (e.repeat) return;
+        if (tgt.readOnly) editField(field);
+        else saveField(field);
       }
       return;
     }
@@ -1503,7 +1765,7 @@
       case 'l':
         if (view.status !== 'completed') {
           e.preventDefault();
-          $('label-input').focus();
+          editField('label');
         }
         break;
       default:
@@ -1524,6 +1786,7 @@
       const val = inp.value.trim();
       if (r && val !== cur) {
         sendEvent('REPORT_LABELED', { report_index: idx, label: val });
+        if (isErrorLabel(val)) toast(`Removed #${idx}: labelled "error", so it is not graded and its time counts as a break.`, null, 5000);
         return;
       }
     }
@@ -1540,7 +1803,12 @@
 
     $('btn-finish').addEventListener('click', doFinish);
     $('btn-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
+    $('mini-finish').addEventListener('click', doFinish);
+    $('mini-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
+    window.addEventListener('scroll', scheduleMini, { passive: true });
+    window.addEventListener('resize', scheduleMini);
     $('btn-overhead').addEventListener('click', doOverheadToggle);
+    $('btn-aside').addEventListener('click', doSetAside);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
     $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
@@ -1556,8 +1824,23 @@
       e.target.value = '';
     });
 
-    $('label-input').addEventListener('input', (e) => {
-      if (view) lsSet(LS_LABEL, { id: view.id, index: view.current.index, text: e.target.value });
+    Object.keys(FIELDS).forEach((key) => {
+      const f = FIELDS[key];
+      const inp = $(f.input);
+      const btn = $(f.btn);
+      inp.addEventListener('input', () => {
+        if (!view) return;
+        f.setDraft(inp.value);
+        renderField(key);
+      });
+      inp.addEventListener('blur', () => { if (view) renderField(key); });
+      inp.addEventListener('click', () => { if (inp.readOnly) editField(key); });
+      btn.addEventListener('mousedown', (e) => e.preventDefault()); // keep focus in the field, so the mode doesn't flip mid-click
+      btn.addEventListener('click', () => {
+        if (!view) return;
+        if (btn.dataset.mode === 'edit') editField(key);
+        else saveField(key);
+      });
     });
     $('break-reasons').addEventListener('click', (e) => {
       const b = e.target.closest('.chip');
@@ -1566,7 +1849,6 @@
       setSegDraft('break', { reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
       renderTracker();
     });
-    $('break-note').addEventListener('input', (e) => setSegDraft('break', { note: e.target.value }));
     $('overhead-reasons').addEventListener('click', (e) => {
       const b = e.target.closest('.chip');
       if (!b || !view || view.status !== 'overhead') return;
@@ -1574,7 +1856,6 @@
       setSegDraft('overhead', { reason: d.reason === b.dataset.reason ? '' : b.dataset.reason });
       renderTracker();
     });
-    $('overhead-note').addEventListener('input', (e) => setSegDraft('overhead', { note: e.target.value }));
 
     // export popover
     const menu = $('export-menu');
@@ -1595,8 +1876,9 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup]');
       if (!el) return;
+      if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
       if (el.hasAttribute('data-close')) return el.closest('dialog').close();
       if (el.dataset.complete) {
@@ -1659,6 +1941,40 @@
     window.addEventListener('pagehide', writeHeartbeat);
     window.addEventListener('online', () => (queue.length ? flush() : refreshState()));
   }
+
+  // ------------------------------------------------------------------ compact bar (shown while the card's buttons are scrolled away)
+  function updateMini() {
+    const mini = $('minibar');
+    const st = view && view.status;
+    const acts = $('actions-running');
+    let show = false;
+    if (screen === 'tracker' && (st === 'running' || st === 'break' || st === 'overhead') && !acts.hidden) {
+      const r = acts.getBoundingClientRect();
+      const barBottom = mini.parentElement.getBoundingClientRect().bottom; // the toolbar, without the compact bar
+      show = r.top + r.height / 2 < barBottom;
+    }
+    if (show) {
+      const fin = $('btn-finish');
+      const pause = $('btn-pause');
+      const mf = $('mini-finish');
+      const mp = $('mini-pause');
+      mf.disabled = fin.disabled;
+      mf.title = fin.title;
+      if (mp.textContent !== pause.textContent) mp.textContent = pause.textContent;
+      mp.disabled = pause.disabled;
+      mp.title = pause.title;
+      mp.classList.toggle('is-resume', pause.classList.contains('is-resume'));
+      mp.classList.toggle('is-end-overhead', pause.classList.contains('is-end-overhead'));
+    }
+    if (mini.classList.contains('is-shown') !== show) {
+      mini.classList.toggle('is-shown', show);
+      mini.inert = !show;
+    }
+  }
+  let miniFrame = 0;
+  const scheduleMini = () => {
+    if (!miniFrame) miniFrame = requestAnimationFrame(() => { miniFrame = 0; updateMini(); });
+  };
 
   // ------------------------------------------------------------------ start-up
   async function init() {
