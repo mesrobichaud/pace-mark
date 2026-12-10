@@ -978,6 +978,7 @@
     renderField('label'); // an unsaved label draft is kept across reloads
 
     if (completed) renderCompleted(a);
+    updateMini();
     renderReports(a);
     renderBreaks(a);
     renderExportMenu(a);
@@ -1158,6 +1159,12 @@
     setVal('cur-badge', badge);
     const timerText = hms(L.tcur, true);
     setVal('cur-timer', timerText);
+    setVal('mini-timer', timerText);
+    setVal('mini-of', allDone ? '' : `/ ${hms(T)}`);
+    setVal('mini-title', title);
+    const mini = $('minibar');
+    if (mini.dataset.state !== state) mini.dataset.state = state;
+    updateMini();
     $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
     setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
     const frac = T > 0 ? Math.min(1, L.tcur / T) : 0;
@@ -1564,6 +1571,10 @@
 
     $('btn-finish').addEventListener('click', doFinish);
     $('btn-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
+    $('mini-finish').addEventListener('click', doFinish);
+    $('mini-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
+    window.addEventListener('scroll', scheduleMini, { passive: true });
+    window.addEventListener('resize', scheduleMini);
     $('btn-overhead').addEventListener('click', doOverheadToggle);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
@@ -1696,6 +1707,40 @@
     window.addEventListener('pagehide', writeHeartbeat);
     window.addEventListener('online', () => (queue.length ? flush() : refreshState()));
   }
+
+  // ------------------------------------------------------------------ compact bar (shown while the card's buttons are scrolled away)
+  function updateMini() {
+    const mini = $('minibar');
+    const st = view && view.status;
+    const acts = $('actions-running');
+    let show = false;
+    if (screen === 'tracker' && (st === 'running' || st === 'break' || st === 'overhead') && !acts.hidden) {
+      const r = acts.getBoundingClientRect();
+      const barBottom = mini.parentElement.getBoundingClientRect().bottom; // the toolbar, without the compact bar
+      show = r.top + r.height / 2 < barBottom;
+    }
+    if (show) {
+      const fin = $('btn-finish');
+      const pause = $('btn-pause');
+      const mf = $('mini-finish');
+      const mp = $('mini-pause');
+      mf.disabled = fin.disabled;
+      mf.title = fin.title;
+      if (mp.textContent !== pause.textContent) mp.textContent = pause.textContent;
+      mp.disabled = pause.disabled;
+      mp.title = pause.title;
+      mp.classList.toggle('is-resume', pause.classList.contains('is-resume'));
+      mp.classList.toggle('is-end-overhead', pause.classList.contains('is-end-overhead'));
+    }
+    if (mini.classList.contains('is-shown') !== show) {
+      mini.classList.toggle('is-shown', show);
+      mini.inert = !show;
+    }
+  }
+  let miniFrame = 0;
+  const scheduleMini = () => {
+    if (!miniFrame) miniFrame = requestAnimationFrame(() => { miniFrame = 0; updateMini(); });
+  };
 
   // ------------------------------------------------------------------ start-up
   async function init() {
