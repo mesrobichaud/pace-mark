@@ -17,7 +17,13 @@
   const LS_BREAK = 'gpt.breakDraft';
   const LS_OVERHEAD = 'gpt.overheadDraft';
   const LS_THEME = 'pm.theme'; // also read by the inline script in index.html <head>
-  const RING_C = 2 * Math.PI * 52; // progress ring circumference (r = 52 in a 120 viewBox)
+  // Timer ring of blocks in a 120-unit viewBox: block centres sit on r = 52, each 6.5 units deep.
+  const RING_R = 52;
+  const RING_DEPTH = 6.5;
+  // Seconds per block: the smallest step that keeps the ring at 100 blocks or fewer
+  // (a 15:00 target gives 75 blocks of 12 s).
+  const BLOCK_STEPS = [6, 12, 18, 24, 36, 72, 144, 288];
+  const MAX_BLOCKS = 100;
   const MINUS = '−';
   const SLEEP_JUMP_MS = 5 * 60 * 1000;
   const HEARTBEAT_MS = 5000;
@@ -1334,6 +1340,62 @@
       `mean absolute deviation ${hms(s.mad_s)}; on-target rate ${Math.round(s.on_target_rate * 100)} % over ${s.count} report${s.count === 1 ? '' : 's'}`;
   }
 
+  let ringCount = 0; // blocks currently drawn
+  let ringKey = ''; // block states last drawn, to skip unchanged ticks
+
+  /** Draw `count` empty blocks around the ring; block 0 starts at the top. */
+  function buildRing(count) {
+    const pitch = (2 * Math.PI * RING_R) / count;
+    const w = Math.min(pitch * 0.55, 3.5);
+    const x = (60 - w / 2).toFixed(2);
+    const y = (60 - RING_R - RING_DEPTH / 2).toFixed(2);
+    let html = '';
+    for (let i = 0; i < count; i++) {
+      const deg = (((i + 0.5) * 360) / count).toFixed(2);
+      html += `<rect class="blk" x="${x}" y="${y}" width="${w.toFixed(2)}" height="${RING_DEPTH}" rx="0.8" transform="rotate(${deg} 60 60)"/>`;
+    }
+    $('cur-blocks').innerHTML = html;
+    ringCount = count;
+    ringKey = '';
+  }
+
+  /**
+   * Light one block per `per` seconds of the current report's time. Once the time passes the
+   * over threshold, red blocks replace lit ones from the first, one per `per` seconds over,
+   * until the whole ring is red.
+   */
+  function renderRing(tcur, T, warnAt, overAt, hide) {
+    const step = BLOCK_STEPS.find((s) => T / s <= MAX_BLOCKS) || BLOCK_STEPS[BLOCK_STEPS.length - 1];
+    const count = T > 0 ? Math.max(1, Math.round(T / step)) : 1;
+    if (count !== ringCount) buildRing(count);
+    const per = T > 0 ? T / count : 1;
+    const perText = `${per % 1 ? 'about ' : ''}${Math.round(per)} s`;
+    const ring = $('cur-ring');
+    const tip = `Each block is ${perText} of the ${hms(T)} target`;
+    if (ring.title !== tip) ring.title = tip;
+
+    const lit = hide ? 0 : Math.min(count, Math.floor(tcur / per));
+    const filling = !hide && lit < count ? lit : -1;
+    const overS = hide ? 0 : Math.max(0, tcur - overAt);
+    const red = Math.min(count, Math.floor(overS / per));
+    const redNow = overS > 0 && red < count ? red : -1;
+    const key = `${lit}|${filling}|${red}|${redNow}`;
+    if (key !== ringKey) {
+      ringKey = key;
+      const blocks = $('cur-blocks').children;
+      for (let i = 0; i < blocks.length; i++) {
+        const cls = i < red ? 'blk red' : i === redNow ? 'blk red-now'
+          : i < lit ? 'blk on' : i === filling ? 'blk now' : 'blk';
+        if (blocks[i].getAttribute('class') !== cls) blocks[i].setAttribute('class', cls);
+      }
+    }
+
+    const wm = $('cur-warn-mark'); // tick outside the ring at the warning threshold
+    const warnDeg = `rotate(${((360 * Math.min(1, warnAt / (T || 1)))).toFixed(2)} 60 60)`;
+    if (wm.getAttribute('transform') !== warnDeg) wm.setAttribute('transform', warnDeg);
+    wm.style.display = warnAt >= T || hide ? 'none' : '';
+  }
+
   function setVal(id, text, cls) {
     const el = $(id);
     if (el.textContent !== text) el.textContent = text;
@@ -1390,14 +1452,11 @@
     setVal('mini-title', title);
     const mini = $('minibar');
     if (mini.dataset.state !== state) mini.dataset.state = state;
+    if (mini.style.getPropertyValue('--pace') !== pace) mini.style.setProperty('--pace', pace);
     updateMini();
     $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
     setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
-    const frac = T > 0 ? Math.min(1, L.tcur / T) : 0;
-    $('cur-progress').style.strokeDashoffset = (RING_C * (1 - (allDone ? 0 : frac))).toFixed(2);
-    const wm = $('cur-warn-mark'); // tick on the ring at the warning threshold
-    wm.style.strokeDashoffset = (-RING_C * Math.min(1, warnAt / T) + 0.6).toFixed(2);
-    wm.style.display = warnAt >= T || allDone ? 'none' : '';
+    renderRing(L.tcur, T, warnAt, overAt, allDone);
 
     let sub = '';
     if (state === 'completed') sub = '';

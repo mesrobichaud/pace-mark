@@ -16,8 +16,7 @@ dist/
 claude.md
 
 # Design documents stay local, out of the repo
-proposed-design.md
-design-v*.md
+internal/
 
 # Built demo site (python3 demo/build.py)
 _site/

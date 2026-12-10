@@ -17,6 +17,7 @@
   --primary-text: #ffffff;
   --good: #2f6b3a;
   --bad: #b4232f;
+  --ring-bad: #b4232f; /* the timer ring's red blocks and the timer inside it */
   --warn: #9a6110;
   --break: #7a6f63;
   --break-strong: #7a6f63;
@@ -50,6 +51,7 @@
     --primary-text: #121110;
     --good: #74c98a;
     --bad: #ff7d87;
+    --ring-bad: #d93a3a; /* deeper than --bad, so it stands apart from the amber blocks */
     --warn: #e8a84a;
     --break: #a89c8e;
     --break-strong: #6d6258;
@@ -77,6 +79,7 @@
   --primary-text: #121110;
   --good: #74c98a;
   --bad: #ff7d87;
+  --ring-bad: #d93a3a;
   --warn: #e8a84a;
   --break: #a89c8e;
   --break-strong: #6d6258;
@@ -197,6 +200,8 @@ a { color: var(--text); }
 .mini-title { flex: 1; min-width: 0; margin-left: 6px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mini-actions { display: flex; gap: 8px; flex: none; }
 .mini-actions .btn { min-width: 88px; min-height: 34px; }
+.minibar[data-state="neutral"] { --accent: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--primary)); }
+.minibar[data-state="neutral"] .mini-timer { color: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--text)); }
 .minibar[data-state="warning"] { --accent: var(--warn); }
 .minibar[data-state="over"] { --accent: var(--bad); }
 .minibar[data-state="break"] { --accent: var(--break); }
@@ -276,18 +281,28 @@ legend + * { clear: both; }
 .current-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 28px; align-items: start; }
 .current-main { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 
-/* Progress ring. It fills toward the target, and the timer inside it scales with the ring. */
+/* Progress ring of blocks, each a few seconds of the target. Blocks light up toward the target;
+   past it, red blocks replace lit ones from the first, so the red share is how far over it is.
+   The timer inside scales with the ring. */
 .ring { position: relative; width: clamp(220px, 26vw, 280px); aspect-ratio: 1; container-type: inline-size; }
-.ring svg { display: block; width: 100%; height: 100%; transform: rotate(-90deg); }
-.ring-track { stroke: var(--fill); }
-.ring-fill { stroke: var(--accent); transition: stroke-dashoffset .25s linear, stroke .3s; }
-.ring-tick { stroke: var(--faint); }
+.ring svg { display: block; width: 100%; height: 100%; }
+.ring { --blk: var(--accent); }
+.current[data-state="over"] .ring { --blk: var(--warn); }
+.blk { fill: var(--fill); transition: fill .3s; }
+.blk.on { fill: var(--blk); }
+.blk.now { fill: color-mix(in srgb, var(--blk) 45%, var(--fill)); }
+.blk.red { fill: var(--ring-bad); }
+.blk.red-now { fill: color-mix(in srgb, var(--ring-bad) 50%, var(--blk)); }
+.ring-tick { stroke: var(--faint); stroke-width: 1px; stroke-linecap: round; }
 .ring-in { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
 .timer { font-size: 23cqw; font-weight: 600; line-height: 1; letter-spacing: -.02em; font-feature-settings: "tnum"; }
 .timer.timer-long { font-size: 17cqw; }
 .ring-of { margin-top: 6px; color: var(--muted); font-size: max(.8rem, 5.2cqw); }
 
-.current-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.current-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+/* The head buttons fill the rest of the title's line, right-aligned. When both don't fit there,
+   the second wraps under the first, still on the right. */
+.head-actions { flex: 1 1 0; min-width: min-content; display: flex; flex-wrap: wrap; justify-content: flex-end; }
 .current-title { font-size: 1.35rem; font-weight: 700; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .state-badge {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
@@ -304,7 +319,8 @@ legend + * { clear: both; }
 .current[data-state="warning"] { --accent: var(--warn); }
 .current[data-state="warning"] .timer { color: var(--warn); }
 .current[data-state="over"] { --accent: var(--bad); }
-.current[data-state="over"] .timer, .current[data-state="over"] .current-sub { color: var(--bad); }
+.current[data-state="over"] .timer { color: var(--ring-bad); }
+.current[data-state="over"] .current-sub { color: var(--bad); }
 .current[data-state="break"] { --accent: var(--break); }
 .current[data-state="overhead"] { --accent: var(--overhead); }
 .current[data-state="break"] .timer, .current[data-state="overhead"] .timer { color: var(--muted); }
@@ -326,7 +342,7 @@ legend + * { clear: both; }
 .overhead-panel .chip[aria-pressed="true"] { background: var(--overhead-strong); }
 .break-panel .input { background: var(--surface); }
 .head-btn {
-  margin-left: auto; font: inherit; font-size: .9rem; font-weight: 500; padding: 4px 10px; min-height: 28px;
+  font: inherit; font-size: .9rem; font-weight: 500; padding: 4px 10px; min-height: 28px;
   border: 0; border-radius: 8px; background: none; color: var(--overhead); cursor: pointer;
 }
 .head-btn:hover { background: color-mix(in srgb, var(--overhead) 12%, transparent); }
@@ -334,7 +350,6 @@ legend + * { clear: both; }
 .label-row { display: flex; }
 
 /* Set aside (#20): a head button beside + Overhead, and the list of set-aside reports under the actions. */
-.head-btn + .head-btn { margin-left: 0; }
 #btn-aside { color: var(--muted); }
 #btn-aside:hover:not(:disabled) { background: var(--fill); color: var(--text); }
 #btn-aside:disabled { opacity: .45; cursor: not-allowed; }
@@ -488,10 +503,8 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
 .ring-of { letter-spacing: .1em; }
 .chip, .btn-small, .pill { font-size: .7rem; }
 
-/* hairlines and a slimmer ring */
+/* hairlines */
 .card, .stat, .group-list { border: var(--hairline); }
-.ring-track, .ring-fill { stroke-width: 6px; }
-.ring-tick { stroke-width: 11px; }
 
 /* ---------------------------------------------------------------- data marks */
 /* One block per report, under the current card's actions. */
