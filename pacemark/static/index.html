@@ -136,7 +136,10 @@
         <button type="button" class="chip" data-reason="meal">Meal</button>
         <button type="button" class="chip" data-reason="other">Other</button>
       </div>
-      <input type="text" id="break-note" class="input" maxlength="200" placeholder="Note (optional)">
+      <div class="confirm-field">
+        <input type="text" id="break-note" class="input" maxlength="200" placeholder="Note (optional)" aria-label="Break note">
+        <button type="button" class="confirm-btn" id="break-note-btn" hidden></button>
+      </div>
     </div>
 
     <div class="break-panel overhead-panel" id="overhead-panel" hidden>
@@ -151,12 +154,16 @@
         <button type="button" class="chip" data-reason="feedback">Feedback</button>
         <button type="button" class="chip" data-reason="other">Other</button>
       </div>
-      <input type="text" id="overhead-note" class="input" maxlength="200" placeholder="Note (optional)">
+      <div class="confirm-field">
+        <input type="text" id="overhead-note" class="input" maxlength="200" placeholder="Note (optional)" aria-label="Overhead note">
+        <button type="button" class="confirm-btn" id="overhead-note-btn" hidden></button>
+      </div>
     </div>
 
-    <div class="label-row" id="label-row">
+    <div class="label-row confirm-field" id="label-row">
       <input type="text" id="label-input" class="input input-label" maxlength="120"
              placeholder="Report label (optional)" aria-label="Report label">
+      <button type="button" class="confirm-btn" id="label-btn" hidden></button>
     </div>
 
     <div class="actions" id="actions-running">
@@ -251,6 +258,7 @@
     <span><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Z</kbd> undo</span>
     <span><kbd>X</kbd> exclude last</span>
     <span><kbd>L</kbd> label field</span>
+    <span><kbd>Enter</kbd> in a field: save it</span>
     <span><kbd>Esc</kbd> leave field</span>
   </div>
 </main>

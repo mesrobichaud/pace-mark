@@ -271,6 +271,9 @@ legend + * { clear: both; }
 .current-sub { min-height: 1.4em; font-size: 1rem; color: var(--muted); }
 .current-sub strong { color: var(--text); }
 
+/* On pace: --pace (0–100 %, set by app.js) rises toward the warning threshold, fading neutral into yellow */
+.current[data-state="neutral"] { --accent: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--primary)); }
+.current[data-state="neutral"] .timer { color: color-mix(in srgb, var(--warn) var(--pace, 0%), var(--text)); }
 .current[data-state="warning"] { --accent: var(--warn); }
 .current[data-state="warning"] .timer { color: var(--warn); }
 .current[data-state="over"] { --accent: var(--bad); }
@@ -450,3 +453,18 @@ kbd { font: 500 .75rem var(--font); padding: 1px 6px; border: .5px solid var(--s
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* ---------------------------------------------------------------- text fields with a save (✓) / edit (✎) button */
+.confirm-field { position: relative; display: flex; }
+.confirm-field .input { padding-right: 46px; }
+.confirm-btn {
+  position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+  width: 30px; height: 30px; display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer;
+}
+.confirm-btn[hidden] { display: none; }
+.confirm-btn:hover { background: var(--fill); color: var(--text); }
+.confirm-btn[data-mode="save"] { background: var(--primary); color: var(--primary-text); }
+.confirm-btn[data-mode="save"]:hover { background: var(--primary-hover); }
+.confirm-btn:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.input.is-saved { cursor: text; } /* the ✎ button marks a saved field; no border */
