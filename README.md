@@ -1,6 +1,6 @@
-# pace-mark: track your grading
+# pace-mark
 
-PaceMark tracks time spent grading using per-report targets and an overall marking budget. It runs in your browser. 
+PaceMark tracks time spent grading using per-report targets and runs in your browser. 
 
 [Try the demo](https://mesrobichaud.github.io/pace-mark/)
 
