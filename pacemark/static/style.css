@@ -294,7 +294,10 @@ legend + * { clear: both; }
 .timer.timer-long { font-size: 17cqw; }
 .ring-of { margin-top: 6px; color: var(--muted); font-size: max(.8rem, 5.2cqw); }
 
-.current-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.current-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+/* The head buttons fill the rest of the title's line, right-aligned. When both don't fit there,
+   the second wraps under the first, still on the right. */
+.head-actions { flex: 1 1 0; min-width: min-content; display: flex; flex-wrap: wrap; justify-content: flex-end; }
 .current-title { font-size: 1.35rem; font-weight: 700; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .state-badge {
   display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
@@ -333,7 +336,7 @@ legend + * { clear: both; }
 .overhead-panel .chip[aria-pressed="true"] { background: var(--overhead-strong); }
 .break-panel .input { background: var(--surface); }
 .head-btn {
-  margin-left: auto; font: inherit; font-size: .9rem; font-weight: 500; padding: 4px 10px; min-height: 28px;
+  font: inherit; font-size: .9rem; font-weight: 500; padding: 4px 10px; min-height: 28px;
   border: 0; border-radius: 8px; background: none; color: var(--overhead); cursor: pointer;
 }
 .head-btn:hover { background: color-mix(in srgb, var(--overhead) 12%, transparent); }
@@ -341,7 +344,6 @@ legend + * { clear: both; }
 .label-row { display: flex; }
 
 /* Set aside (#20): a head button beside + Overhead, and the list of set-aside reports under the actions. */
-.head-btn + .head-btn { margin-left: 0; }
 #btn-aside { color: var(--muted); }
 #btn-aside:hover:not(:disabled) { background: var(--fill); color: var(--text); }
 #btn-aside:disabled { opacity: .45; cursor: not-allowed; }
