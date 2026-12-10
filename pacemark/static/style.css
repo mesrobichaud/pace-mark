@@ -459,7 +459,10 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
   width: min(520px, calc(100vw - 32px));
   max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px); /* dvh: the visible height on phones */
   box-shadow: 0 24px 60px rgba(0,0,0,.3);
+  overscroll-behavior: contain; /* scrolling past a popup's end doesn't scroll the page */
 }
+/* The page behind an open popup doesn't scroll. The gutter keeps a desktop scrollbar's space, so the page doesn't shift. */
+html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .modal-wide { width: min(680px, calc(100vw - 32px)); }
 .modal::backdrop { background: rgba(0, 0, 0, .4); }
 .modal h2 { font-size: 1.15rem; margin-bottom: 12px; }
