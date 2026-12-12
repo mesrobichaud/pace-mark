@@ -33,11 +33,14 @@ GAP_CLASSIFIED = "GAP_CLASSIFIED"
 OVERHEAD_START = "OVERHEAD_START"
 OVERHEAD_END = "OVERHEAD_END"
 ASSIGNMENT_COMPLETED = "ASSIGNMENT_COMPLETED"
+CHECKPOINT_REACHED = "CHECKPOINT_REACHED"
+CHECKPOINT_UNDONE = "CHECKPOINT_UNDONE"
 
 EVENT_TYPES = (
     ASSIGNMENT_CREATED, PARAM_CHANGED, SESSION_START, SESSION_END, REPORT_FINISHED,
     REPORT_UNDONE, REPORT_EXCLUDED, REPORT_LABELED, BREAK_START, BREAK_END,
     GAP_CLASSIFIED, OVERHEAD_START, OVERHEAD_END, ASSIGNMENT_COMPLETED, REPORT_SET_ASIDE, REPORT_PICKED_UP,
+    CHECKPOINT_REACHED, CHECKPOINT_UNDONE,
 )
 
 BREAK_REASONS = ("personal", "interruption", "meal", "other")
@@ -63,6 +66,11 @@ def is_error_label(label: str) -> bool:
     return str(label or "").strip().lower() == ERROR_LABEL
 
 
+# An assignment can split each report into checkpoints (parts), such as "Q1", "Q2", "Rubric + comments".
+MAX_CHECKPOINTS = 20
+CHECKPOINT_NAME_MAX = 60
+
+
 class EventError(ValueError):
     """An event that is invalid in the current state. The engine rejects it and never stores it."""
 
@@ -70,6 +78,57 @@ class EventError(ValueError):
 def iround(x: float) -> int:
     """Round half away from zero to an integer number of seconds."""
     return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
+
+
+def parse_checkpoints(value: Any) -> List[Dict[str, Any]]:
+    """Validate a list of checkpoints: none, or at least two {"name", "target_s"} entries.
+
+    ``target_s`` is the checkpoint's own time in seconds, or None for an even share of the target.
+    """
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list):
+        raise EventError("checkpoints must be a list")
+    out: List[Dict[str, Any]] = []
+    for i, cp in enumerate(value, 1):
+        if isinstance(cp, str):
+            cp = {"name": cp}
+        if not isinstance(cp, dict):
+            raise EventError(f"Checkpoint {i} must have a name")
+        name = str(cp.get("name", "") or "").strip()[:CHECKPOINT_NAME_MAX]
+        if not name:
+            raise EventError(f"Checkpoint {i} needs a name")
+        t = cp.get("target_s")
+        if t in (None, ""):
+            t = None
+        else:
+            try:
+                t = int(t)
+            except (TypeError, ValueError):
+                raise EventError(f"Checkpoint {i}: target_s must be a whole number of seconds")
+            if t < 0:
+                raise EventError(f"Checkpoint {i}: target_s must be ≥ 0")
+        out.append({"name": name, "target_s": t})
+    if len(out) == 1:
+        raise EventError("Give at least two checkpoints, or none")
+    if len(out) > MAX_CHECKPOINTS:
+        raise EventError(f"At most {MAX_CHECKPOINTS} checkpoints")
+    return out
+
+
+def checkpoint_times(plan: List[Dict[str, Any]], target_s: float) -> List[float]:
+    """Expected seconds for each checkpoint: its own time, or an even share of what the given times
+    leave of the target."""
+    if not plan:
+        return []
+    given = sum(cp["target_s"] for cp in plan if cp["target_s"] is not None)
+    blank = sum(1 for cp in plan if cp["target_s"] is None)
+    share = max(0.0, target_s - given) / blank if blank else 0.0
+    return [float(cp["target_s"]) if cp["target_s"] is not None else share for cp in plan]
+
+
+def _copy_plan(plan: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [dict(cp) for cp in plan]
 
 
 # --------------------------------------------------------------------------- records
@@ -86,6 +145,11 @@ class Report:
     target_s: int
     excluded: bool = False
     assignment_id: str = ""
+    # Checkpoints the report was timed with, and the active time at each one reached with the
+    # checkpoint key (cumulative seconds) and when. Finish ends the part it was in; any later part is not reached.
+    plan: List[Dict[str, Any]] = field(default_factory=list)
+    splits: List[float] = field(default_factory=list)
+    split_ts: List[float] = field(default_factory=list)
 
     @property
     def active_s(self) -> int:
@@ -118,6 +182,42 @@ class Report:
             "deviation_pct": round(self.deviation_pct, 2),
             "excluded": self.excluded,
         }
+
+    def cp_fields(self) -> Dict[str, Any]:
+        return _cp_fields(self)
+
+    def checkpoint_rows(self) -> List[Dict[str, Any]]:
+        """One row per checkpoint: time spent in it against its expected share, and when it was reached.
+
+        Times are differences of rounded cumulative times, so they add up to ``active_s`` exactly.
+        """
+        n = len(self.plan)
+        if not n:
+            return []
+        reached = list(self.splits[:n - 1])
+        cum = reached + [self.active_exact] * (n - len(reached))
+        exp = checkpoint_times(self.plan, self.target_s)
+        rows: List[Dict[str, Any]] = []
+        prev, exp_at = 0, 0.0
+        for k, cp in enumerate(self.plan):
+            at = iround(cum[k])
+            exp_at += exp[k]
+            spent, expected = at - prev, iround(exp[k])
+            rows.append({
+                "assignment_id": self.assignment_id, "report_index": self.index, "label": self.display_label,
+                "checkpoint": k + 1, "name": cp["name"],
+                "active_s": spent, "expected_s": expected, "deviation_s": spent - expected,
+                "reached_at_s": at, "expected_at_s": iround(exp_at),
+                "ended_by": "next part" if k < len(reached) else "finish" if k == len(reached) else "not reached",
+                "excluded": self.excluded,
+            })
+            prev = at
+        return rows
+
+
+def _cp_fields(x: Any) -> Dict[str, Any]:
+    """The checkpoint fields of a report or the current report, for the browser."""
+    return {"plan": _copy_plan(x.plan), "splits": list(x.splits), "split_ts_ms": [t * 1000 for t in x.split_ts]}
 
 
 @dataclass
@@ -177,6 +277,9 @@ class Current:
     origin: str = "new"
     picked_ts: Optional[float] = None  # when it was picked up
     picked_active: float = 0.0         # its active time at that moment
+    plan: List[Dict[str, Any]] = field(default_factory=list)  # checkpoints this report is timed with
+    splits: List[float] = field(default_factory=list)         # active time at each checkpoint reached
+    split_ts: List[float] = field(default_factory=list)       # when each was reached
 
 
 @dataclass
@@ -196,6 +299,7 @@ class Assignment:
     course: str = ""
     n_total: int = 0
     target_s: int = 900
+    checkpoints: List[Dict[str, Any]] = field(default_factory=list)  # for reports started from now on
     created_ts: Optional[float] = None
     completed_ts: Optional[float] = None
     status: str = IDLE
@@ -451,7 +555,16 @@ class Assignment:
     def _untouched(self, c: Current) -> bool:
         """A new report with only a few seconds on it and nothing else: dropped rather than set aside."""
         return (c.origin == "new" and not c.label and c.active_exact < UNTOUCHED_S and c.break_s_within == 0
+                and not c.splits
                 and not any(b.during_report_index == c.index for b in self.breaks + self.overhead))
+
+    def _new_current(self, index: int, ts: float) -> Current:
+        """A new report, timed from `ts`, with the assignment's checkpoints."""
+        return Current(index=index, start_ts=ts, mark=ts, plan=_copy_plan(self.checkpoints))
+
+    def _checkpoint_after(self, ts: float) -> bool:
+        """The current report reached a checkpoint at or after `ts`."""
+        return bool(self.cur.split_ts) and self.cur.split_ts[-1] >= ts
 
     @staticmethod
     def _int(p: Dict[str, Any], key: str, minimum: int) -> int:
@@ -473,6 +586,8 @@ class Assignment:
         self.course = str(p.get("course", "") or "").strip()
         self.n_total = self._int(p, "n_total", 1)
         self.target_s = self._int(p, "target_s", 1) if "target_s" in p else 900
+        self.checkpoints = parse_checkpoints(p.get("checkpoints"))
+        self.cur.plan = _copy_plan(self.checkpoints)
         self.created_ts = ts
 
     def _param_changed(self, ts: float, p: Dict[str, Any]) -> None:
@@ -499,6 +614,15 @@ class Assignment:
                     self.param_changes.append(ParamChange(ts, key, getattr(self, key), v))
                     setattr(self, key, v)
                     changed = True
+        if "checkpoints" in p:
+            cps = parse_checkpoints(p["checkpoints"])
+            if cps != self.checkpoints:
+                self.param_changes.append(ParamChange(ts, "checkpoints", self.checkpoints, cps))
+                self.checkpoints, changed = cps, True
+                # Reports that have reached a checkpoint keep the checkpoints they were timed with.
+                for x in [self.cur] + self.aside:
+                    if not x.splits:
+                        x.plan = _copy_plan(cps)
         self._require(changed, "PARAM_CHANGED changes nothing")
 
     def _session_start(self, ts: float, p: Dict[str, Any]) -> None:
@@ -560,19 +684,22 @@ class Assignment:
             start_ts=c.start_ts if c.start_ts is not None else ts, finish_ts=ts,
             active_exact=c.active_exact, break_s_within=c.break_s_within,
             target_s=self.target_s, assignment_id=self.id,
+            plan=c.plan, splits=list(c.splits), split_ts=list(c.split_ts),
         ))
         if is_error_label(label):
             self._discard(self.reports[-1])
         if self.open_count >= 1:
-            self.cur = Current(index=self._next_index(), start_ts=ts, mark=ts)
+            self.cur = self._new_current(self._next_index(), ts)
         elif self.aside:  # no new report left: carry on with the first set-aside one
             self._pick(self.aside[0], ts, "auto")
         else:
-            self.cur = Current(index=c.index + 1, start_ts=ts, mark=ts)
+            self.cur = self._new_current(c.index + 1, ts)
 
     def _report_undone(self, ts: float, p: Dict[str, Any]) -> None:
         last = self._last_finished()
         self._require(last is not None, "Nothing to undo")
+        # Undo takes back the latest action first, so a checkpoint reached since the finish goes first.
+        self._require(not self._checkpoint_after(last.finish_ts), "Undo the last checkpoint first")
         self._accrue(ts)
         if any(r is last for r in self.discarded):  # reopened without the "error" label, so finishing it again keeps it
             self.discarded.remove(last)
@@ -590,6 +717,7 @@ class Assignment:
                 active_exact=last.active_exact + c.active_exact, mark=c.mark,
                 break_s_within=last.break_s_within + c.break_s_within,
                 label=last.label or c.label,
+                plan=last.plan, splits=list(last.splits), split_ts=list(last.split_ts),
             )
             return
         # A picked-up or set-aside-started report goes (back) to the set-aside list. If finishing picked it
@@ -603,14 +731,40 @@ class Assignment:
         self.cur = Current(
             index=last.index, start_ts=last.start_ts, active_exact=last.active_exact + extra,
             mark=None if mark is None else ts, break_s_within=last.break_s_within, label=last.label,
+            plan=last.plan, splits=list(last.splits), split_ts=list(last.split_ts),
         )
+
+    def _checkpoint_reached(self, ts: float, p: Dict[str, Any]) -> None:
+        """The current part of the current report is done; the next one starts. Finish ends the last part."""
+        self._require(self.status == RUNNING, "Next part is only available while timing (not on break)")
+        self._require(self.in_progress, "No report in progress")
+        c = self.cur
+        n = len(c.plan)
+        self._require(n >= 2, "This report has no checkpoints")
+        if p.get("report_index") not in (None, ""):
+            idx = self._int(p, "report_index", 1)
+            self._require(idx == c.index, f"Report #{idx} is not the current report")
+        k = len(c.splits) + 1
+        if p.get("checkpoint") not in (None, ""):
+            self._require(self._int(p, "checkpoint", 1) == k, f"The current part is {k}")
+        self._require(k < n, "This is the last part; Finish records it")
+        self._accrue(ts)
+        c.splits.append(c.active_exact)
+        c.split_ts.append(ts)
+
+    def _checkpoint_undone(self, ts: float, p: Dict[str, Any]) -> None:
+        """Take back the current report's last checkpoint. Its time goes back to the part before it."""
+        self._require(bool(self.cur.splits), "No checkpoint to undo")
+        self._accrue(ts)
+        self.cur.splits.pop()
+        self.cur.split_ts.pop()
 
     def _report_set_aside(self, ts: float, p: Dict[str, Any]) -> None:
         self._require(self.status == RUNNING, "Set aside is only available while timing")
         self._require(self.open_count >= 2, "No other report left to start; pick up a set-aside report or finish this one")
         self._accrue(ts)
         self._park(self.cur)
-        self.cur = Current(index=self._next_index(), start_ts=ts, mark=ts)
+        self.cur = self._new_current(self._next_index(), ts)
 
     def _report_picked_up(self, ts: float, p: Dict[str, Any]) -> None:
         self._require(self.status == RUNNING, "Pick up is only available while timing")
@@ -719,6 +873,7 @@ class Assignment:
         return {
             "id": self.id, "name": self.name, "course": self.course,
             "n_total": self.n_total, "target_s": self.target_s, "status": self.status,
+            "checkpoints": _copy_plan(self.checkpoints),
             "created_ts": s_to_iso(self.created_ts), "completed_ts": s_to_iso(self.completed_ts),
             "graded": self.graded, "remaining": self.remaining, "excluded": self.excluded_count,
             "in_progress": self.in_progress,
@@ -731,9 +886,10 @@ class Assignment:
                 "merge_on_undo": last_fin is not None and self.cur.origin == "new" and self.cur.start_ts is not None
                 and abs(self.cur.start_ts - last_fin.finish_ts) <= _EPS,
                 "untouched_ok": not any(b.during_report_index == self.cur.index for b in self.breaks + self.overhead),
+                **_cp_fields(self.cur),
             },
             "aside": [{"index": x.index, "label": x.label, "active_s": x.active_exact,
-                       "break_s_within": x.break_s_within} for x in self.aside],
+                       "break_s_within": x.break_s_within, **_cp_fields(x)} for x in self.aside],
             "open_count": self.open_count,
             "open_break": None if ob is None else {
                 "index": ob.index, "start_ms": ob.start_ts * 1000, "reason": ob.reason, "note": ob.note,
@@ -763,8 +919,8 @@ class Assignment:
                 "assignment": deviation_stats(self.reports),
                 "historical": deviation_stats(history or []),
             },
-            "reports": [r.to_dict() for r in self.reports],
-            "discarded": [r.to_dict() for r in self.discarded],
+            "reports": [{**r.to_dict(), **r.cp_fields()} for r in self.reports],
+            "discarded": [{**r.to_dict(), **r.cp_fields()} for r in self.discarded],
             "breaks": [b.to_dict(self.id) for b in self.breaks],
             "overhead": [o.to_dict(self.id) for o in self.overhead],
             "sessions": [{"id": s.id, "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
@@ -830,6 +986,34 @@ def overhead_share(assignments: Iterable[Assignment]) -> Dict[str, Any]:
         oh, on_task, n = oh + o, on_task + t, n + 1
     return {"assignments": n, "overhead_s": oh, "on_task_s": on_task,
             "ratio": (oh / on_task) if on_task > 0 else None}
+
+
+def checkpoint_summary(reports: Iterable[Report]) -> Dict[str, Any]:
+    """Mean time per checkpoint over non-excluded reports timed with checkpoints, against its share of
+    the target. Checkpoints are matched by name, in the order they first appear."""
+    groups: Dict[str, Dict[str, Any]] = {}
+    n = 0
+    for r in reports:
+        if r.excluded or not r.plan:
+            continue
+        n += 1
+        for row in r.checkpoint_rows():
+            g = groups.setdefault(row["name"], {"name": row["name"], "times": [], "expected": [], "shares": [],
+                                                "on_time": 0})
+            g["times"].append(row["active_s"])
+            g["expected"].append(row["expected_s"])
+            g["shares"].append(row["expected_s"] / r.target_s)
+            g["on_time"] += row["reached_at_s"] <= row["expected_at_s"]
+    total = sum(statistics.mean(g["times"]) for g in groups.values())
+    rows = []
+    for g in groups.values():
+        mean_s, exp_s = statistics.mean(g["times"]), statistics.mean(g["expected"])
+        rows.append({
+            "name": g["name"], "count": len(g["times"]), "mean_s": mean_s, "expected_s": exp_s,
+            "diff_s": mean_s - exp_s, "share_of_time": (mean_s / total) if total > 0 else None,
+            "share_of_target": statistics.mean(g["shares"]), "on_time_rate": g["on_time"] / len(g["times"]),
+        })
+    return {"reports": n, "rows": rows}
 
 
 def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
@@ -930,6 +1114,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
         "discarded": [{"report_index": r.index, "active_s": r.active_s} for r in a.discarded],
         "set_aside": [{"report_index": x.index, "label": x.label, "active_s": iround(x.active_exact)} for x in a.aside],
         "cumulative_balance": cum_balance,
+        "checkpoints": checkpoint_summary(a.reports),
         "report_rows": [r.to_dict() for r in a.reports],
         "break_rows": [b.to_dict(a.id) for b in breaks],
         "overhead_rows": [o.to_dict(a.id) for o in overhead],
