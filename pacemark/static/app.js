@@ -1176,6 +1176,7 @@
       body.innerHTML = '<tr><td colspan="5" class="empty">No finished reports yet</td></tr>';
       return;
     }
+    const scale = devScale(rows);
     body.innerHTML = rows.map((r) => {
       const hasLabel = r.label && r.label !== String(r.report_index);
       const devCls = r.deviation_s > 0 ? 'neg' : r.deviation_s < 0 ? 'pos' : '';
@@ -1186,7 +1187,7 @@
         <td>${r.report_index}</td>
         <td class="lbl" title="${esc(hasLabel ? r.label : '')}">${labelCell}</td>
         <td class="num">${hms(r.active_s)}</td>
-        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r)}</td>
+        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r, scale)}</td>
         <td class="act">${ro ? '' : `
           <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>
           <button type="button" class="icon-btn" data-exclude="${r.report_index}" aria-pressed="${r.excluded}" title="Toggle exclude from statistics">${r.excluded ? 'Include' : 'Exclude'}</button>`}
@@ -1203,10 +1204,18 @@
     }
   }
 
-  // A small bar centred on the target: left and green when under, right and red when over.
-  function devBar(r) {
-    const T = r.target_s || 1;
-    const w = Math.min(50, (Math.abs(r.deviation_s) / (0.3 * T)) * 50);
+  // A small bar centred on the target: left and green when under, right and red when over. It is full at 30 % of
+  // the target. When more than one shown row would be full, the bars are scaled by the largest deviation instead,
+  // so only that row is full and the others stay in proportion.
+  function devFrac(r) {
+    return Math.abs(r.deviation_s) / (0.3 * (r.target_s || 1));
+  }
+  function devScale(rows) {
+    const fracs = rows.map(devFrac);
+    return fracs.filter((f) => f >= 1).length > 1 ? Math.max(...fracs) : 1;
+  }
+  function devBar(r, scale) {
+    const w = Math.min(50, (devFrac(r) / scale) * 50);
     const cls = r.deviation_s > 0 ? 'neg' : 'pos';
     return `<span class="devbar" aria-hidden="true"><i class="${cls}" style="width:${w.toFixed(1)}%"></i></span>`;
   }
