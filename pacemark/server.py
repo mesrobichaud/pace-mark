@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 
 from . import __version__
 from .api import ApiError, Response, dispatch
+from .idle import idle_seconds
 from .store import Store
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -83,7 +84,7 @@ def make_handler(store: Store):
             self._handle(self._post)
 
         def _get(self) -> None:
-            r = dispatch(store, "GET", self.path)
+            r = dispatch(store, "GET", self.path, idle=idle_seconds)
             if r is None:
                 r = self._static(self.path.split("?", 1)[0])
             self._reply(r)

@@ -89,13 +89,26 @@ class StoreTests(unittest.TestCase):
     def test_reports_csv_columns_and_values(self):
         aid = self.make()
         self.run_ac1(aid)
-        self.ev(aid, engine.REPORT_EXCLUDED, 2731, report_index=2, excluded=True)
         rows = read_csv(self.dir / aid / f"{aid}_reports.csv")
         self.assertEqual(list(rows[0].keys())[:4], ["assignment_id", "session_id", "report_index", "label"])
+        self.assertNotIn("excluded", rows[0])
         self.assertEqual([r["active_s"] for r in rows], ["840", "960", "930"])
         self.assertEqual([r["deviation_s"] for r in rows], ["-60", "60", "30"])
-        self.assertEqual(rows[1]["excluded"], "true")
         self.assertEqual(rows[0]["label"], "1")
+
+    def test_old_log_with_excluded_event_loads(self):
+        # REPORT_EXCLUDED is no longer sent, but old events logs contain it. It is ignored on replay.
+        aid = self.make()
+        self.run_ac1(aid)
+        self.ev(aid, engine.REPORT_EXCLUDED, 2731, report_index=2, excluded=True)
+        reloaded = Store(self.dir)
+        a = reloaded.assignments[aid]
+        self.assertEqual(a.graded, 3)
+        self.assertEqual(engine.deviation_stats(a.reports)["count"], 3)
+        idx = {r["assignment_id"]: r for r in read_csv(self.dir / "assignments.csv")}[aid]
+        self.assertNotIn("n_excluded", idx)
+        self.assertEqual(float(idx["mean_report_s"]), 910.0)
+        self.assertEqual(len(read_csv(self.dir / aid / f"{aid}_reports.csv")), 3)
 
     def test_breaks_csv_holds_breaks_and_overhead(self):
         aid = self.make()
