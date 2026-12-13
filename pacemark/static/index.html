@@ -225,7 +225,7 @@
       <div class="stat"><div class="stat-k">Balance</div><div class="stat-v" id="s-balance">00:00</div><div class="stat-n" id="s-balance-n"></div></div>
     </div>
     <div class="stat-group timeleft">
-      <div class="stat"><div class="stat-k">Session average</div><div class="stat-v" id="s-avg">--:--</div><div class="stat-n" id="s-avg-n">per report this session</div><div class="spark" id="s-avg-spark" aria-hidden="true" hidden></div></div>
+      <div class="stat stat-open" id="s-avg-tile" role="button" tabindex="0" aria-haspopup="dialog" aria-controls="dlg-trend"><div class="stat-k">Session average</div><div class="stat-v" id="s-avg">--:--</div><div class="stat-n" id="s-avg-n">per report this session</div><div class="spark" id="s-avg-spark" aria-hidden="true" hidden></div></div>
       <div class="stat"><div class="stat-k">Projected left</div><div class="stat-v" id="s-proj">0:00:00</div><div class="stat-n" id="s-proj-n"></div></div>
       <div class="stat"><div class="stat-k">ETA</div><div class="stat-v" id="s-eta">--:--</div><div class="stat-n">active marking only</div></div>
     </div>
@@ -317,6 +317,12 @@
   <h2>Unrecorded gap</h2>
   <p id="gap-text"></p>
   <div class="modal-options" id="gap-options"></div>
+</dialog>
+
+<dialog id="dlg-trend" class="modal trend-dlg" aria-labelledby="trend-title">
+  <h2 id="trend-title">Report times</h2>
+  <div id="trend-body"></div>
+  <div class="modal-actions"><button type="button" class="btn" data-close>Close</button></div>
 </dialog>
 
 <dialog id="dlg-settings" class="modal modal-wide">
