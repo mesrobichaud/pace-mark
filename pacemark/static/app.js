@@ -1135,6 +1135,7 @@
     if (completed) renderCompleted(a);
     updateMini();
     renderMarks(a);
+    if ($('dlg-trend').open) renderTrend(a);
     renderReports(a);
     renderBreaks(a);
     renderExportMenu(a);
@@ -1260,6 +1261,105 @@
       spark.style.setProperty('--target', `${((100 * T) / top).toFixed(1)}%`);
       spark.innerHTML = recent.map((r) => `<i class="${r.active_s > T ? 'over' : ''}" style="height:${((100 * r.active_s) / top).toFixed(1)}%"></i>`).join('');
     }
+  }
+
+  // ---- report-time trend over the whole assignment, in the popup of the Session average tile (issue #27)
+  const TREND_ROLL = 5; // the rolling mean covers this many reports
+  const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 7200];
+  function timeStep(span, maxTicks) {
+    return TIME_STEPS.find((s) => span / s <= maxTicks) || Math.ceil(span / maxTicks / 3600) * 3600;
+  }
+
+  // One bar per finished report, in the order finished, with each report's target, a rolling mean and the
+  // session boundaries. The SVG stretches to the popup's width, so its axis labels are HTML, not SVG text.
+  function renderTrend(a) {
+    const body = $('trend-body');
+    const rs = a.reports;
+    const n = rs.length;
+    if (!n) {
+      body.innerHTML = '<p class="muted">No reports finished yet.</p>';
+      return;
+    }
+    const vmax = Math.max(1, ...rs.map((r) => Math.max(r.active_s, r.target_s)));
+    const step = timeStep(vmax * 1.08, 4);
+    const top = Math.max(step, Math.ceil((vmax * 1.08) / step) * step);
+    const y = (v) => Math.round(10000 * (1 - v / top)) / 100; // 0 at the top, 100 at the baseline
+    const W = Math.max(n, 10) * 10; // 10 units per report; a few reports don't stretch into wide bars
+    const ticks = [];
+    for (let v = 0; v <= top; v += step) ticks.push(v);
+
+    // sessions in the order their reports were finished
+    const segs = [];
+    rs.forEach((r, i) => {
+      const s = segs[segs.length - 1];
+      if (s && s.id === r.session_id) s.end = i + 1;
+      else segs.push({ id: r.session_id, start: i, end: i + 1 });
+    });
+
+    let svg = ticks.slice(1).map((v) => `<line class="grid" x1="0" x2="${W}" y1="${y(v)}" y2="${y(v)}"/>`).join('');
+    svg += segs.slice(1).map((s) => `<line class="sess" x1="${s.start * 10}" x2="${s.start * 10}" y1="0" y2="100"/>`).join('');
+    svg += rs.map((r, i) => {
+      const lbl = r.label && r.label !== String(r.report_index) ? ` ${r.label}` : '';
+      const tip = `#${r.report_index}${lbl}: ${hms(r.active_s)} (target ${hms(r.target_s)}, session ${r.session_id})`;
+      const yt = y(r.active_s);
+      return `<g><title>${esc(tip)}</title><rect class="hit" x="${i * 10}" y="0" width="10" height="100"/>`
+        + `<rect class="bar${r.active_s > r.target_s ? ' over' : ''}" x="${i * 10 + 1}" y="${yt}" width="8" height="${Math.round(100 * (100 - yt)) / 100}"/></g>`;
+    }).join('');
+    // each report's own target, as a step line
+    let d = `M0,${y(rs[0].target_s)}`;
+    rs.forEach((r, i) => {
+      if (i && r.target_s !== rs[i - 1].target_s) d += `V${y(r.target_s)}`;
+      d += `H${(i + 1) * 10}`;
+    });
+    svg += `<path class="target" d="${d}"/>`;
+    if (n > 1) {
+      const pts = rs.map((r, i) => {
+        const win = rs.slice(Math.max(0, i - TREND_ROLL + 1), i + 1);
+        return `${i * 10 + 5},${y(win.reduce((s, x) => s + x.active_s, 0) / win.length)}`;
+      });
+      svg += `<polyline class="roll" points="${pts.join(' ')}"/>`;
+    }
+    svg += `<line class="base" x1="0" x2="${W}" y1="100" y2="100"/>`;
+
+    const yLabels = ticks.map((v) => `<span style="top:${y(v)}%">${hms(v)}</span>`).join('');
+    const xLabels = segs.map((s) => {
+      const share = ((s.end - s.start) * 10) / W;
+      const text = share >= 0.2 ? `Session ${s.id}` : share >= 0.06 ? `S${s.id}` : '';
+      return text ? `<span style="left:${((100 * s.start * 10) / W).toFixed(2)}%">${text}</span>` : '';
+    }).join('');
+
+    // mean per session, then for the whole assignment
+    const per = new Map();
+    for (const r of rs) {
+      const p = per.get(r.session_id) || { n: 0, sum: 0 };
+      p.n += 1;
+      p.sum += r.active_s;
+      per.set(r.session_id, p);
+    }
+    const started = new Map((a.sessions || []).map((s) => [s.id, dateOf(s.start_ts)]));
+    const row = (name, cnt, mean, cls) => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num">${cnt}</td><td class="num">${hms(mean)}</td></tr>`;
+    const rows = [...per].map(([id, p]) => {
+      const note = [started.get(id), id === a.stats.session_id ? 'this session' : ''].filter(Boolean).join(' · ');
+      return row(`Session ${id}${note ? ` <span class="muted">${esc(note)}</span>` : ''}`, p.n, p.sum / p.n, '');
+    }).join('') + row('Whole assignment', n, rs.reduce((s, r) => s + r.active_s, 0) / n, 'trend-total');
+
+    body.innerHTML = `
+      <p class="muted small">All ${n} finished report${n === 1 ? '' : 's'} of the assignment, in the order finished.</p>
+      <div class="trend-legend" aria-hidden="true">
+        <span><i class="sw sw-bar"></i>Report</span><span><i class="sw sw-over"></i>Over target</span>
+        <span><i class="sw sw-target"></i>Target</span>${n > 1 ? `<span><i class="sw sw-roll"></i>Mean of last ${TREND_ROLL}</span>` : ''}
+        ${segs.length > 1 ? '<span><i class="sw sw-sess"></i>New session</span>' : ''}
+      </div>
+      <div class="trend-plot">
+        <div class="trend-y" aria-hidden="true">${yLabels}</div>
+        <svg class="trend-svg" viewBox="0 0 ${W} 100" preserveAspectRatio="none" role="img"
+          aria-label="Time of each finished report, with the target${n > 1 ? ` and the mean of the last ${TREND_ROLL} reports` : ''}">${svg}</svg>
+        <div class="trend-x" aria-hidden="true">${xLabels}</div>
+      </div>
+      <table class="table trend-means">
+        <thead><tr><th></th><th class="num">Reports</th><th class="num">Mean</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
   }
 
   function renderAside(a) {
@@ -1593,6 +1693,46 @@
     if (primary) primary.focus();
   }
 
+  // The trend popup opens as a modal on click, Enter or Space. Hovering the tile with a mouse shows the same
+  // popup as a preview next to the tile: not modal, so the page and the keyboard shortcuts keep working,
+  // and it closes when the pointer leaves the tile and the preview.
+  let trendHoverTimer = 0;
+  let trendLeaveTimer = 0;
+  const trendPeeking = () => $('dlg-trend').open && !$('dlg-trend').matches(':modal');
+
+  function openTrend(modal) {
+    const d = $('dlg-trend');
+    clearTimeout(trendHoverTimer);
+    clearTimeout(trendLeaveTimer);
+    if (!view || (!modal && dialogOpen())) return;
+    if (d.open) {
+      if (!modal || !trendPeeking()) return;
+      d.close(); // a click on the tile turns the preview into the modal popup
+    }
+    renderTrend(view);
+    d.classList.toggle('peek', !modal);
+    if (modal) {
+      d.style.top = '';
+      d.style.left = '';
+      d.showModal();
+      return;
+    }
+    d.show();
+    // below the tile if it fits, else above it, kept within the visible screen
+    const r = $('s-avg-tile').getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    let top = r.bottom + 8;
+    if (top + d.offsetHeight > vh - 8) top = r.top - 8 - d.offsetHeight;
+    d.style.top = `${Math.max(8, Math.min(top, vh - 8 - d.offsetHeight))}px`;
+    d.style.left = `${Math.max(8, Math.min(r.left, vw - 8 - d.offsetWidth))}px`;
+  }
+
+  function closeTrendPeek() {
+    clearTimeout(trendHoverTimer);
+    if (trendPeeking()) $('dlg-trend').close();
+  }
+
   // ------------------------------------------------------------------ appearance, stored per browser (issue #7)
   function themeChoice() {
     const t = lsGet(LS_THEME, 'system');
@@ -1766,7 +1906,7 @@
     if (el.tagName !== 'INPUT') return false;
     return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range', 'color'].includes(el.type);
   }
-  const dialogOpen = () => !!document.querySelector('dialog[open]');
+  const dialogOpen = () => !!document.querySelector('dialog:modal'); // not the trend preview, which isn't modal
 
   function onKeyDown(e) {
     ensureAudio();
@@ -1798,6 +1938,12 @@
     if (mod) return;
     if (e.key === 'Escape') {
       $('export-menu').hidden = true;
+      closeTrendPeek();
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && tgt.id === 's-avg-tile') {
+      e.preventDefault(); // on the focused tile, Enter and Space open its popup instead of finishing or pausing
+      if (!e.repeat) openTrend(true);
       return;
     }
     if (e.key === 'Enter') {
@@ -1985,6 +2131,30 @@
       const d = $(id);
       d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
     }
+
+    // Session average tile: the trend popup
+    const avgTile = $('s-avg-tile');
+    const trendDlg = $('dlg-trend');
+    const leaveTrend = (e) => {
+      clearTimeout(trendHoverTimer);
+      if (e.pointerType !== 'mouse' || !trendPeeking()) return;
+      clearTimeout(trendLeaveTimer);
+      trendLeaveTimer = setTimeout(closeTrendPeek, 250);
+    };
+    avgTile.addEventListener('click', () => openTrend(true));
+    avgTile.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return; // touch and pen open it with a tap
+      clearTimeout(trendLeaveTimer);
+      if (!trendDlg.open && !dialogOpen()) trendHoverTimer = setTimeout(() => openTrend(false), 350);
+    });
+    avgTile.addEventListener('pointerleave', leaveTrend);
+    trendDlg.addEventListener('pointerenter', () => clearTimeout(trendLeaveTimer));
+    trendDlg.addEventListener('pointerleave', leaveTrend);
+    trendDlg.addEventListener('click', (e) => { if (e.target === trendDlg && trendDlg.matches(':modal')) trendDlg.close(); });
+    document.addEventListener('pointerdown', (e) => {
+      if (trendPeeking() && !trendDlg.contains(e.target) && !avgTile.contains(e.target)) closeTrendPeek();
+    });
+    window.addEventListener('scroll', closeTrendPeek, { passive: true }); // the preview is placed next to the tile
     // Preview the appearance while Settings is open. Closing the dialog reapplies the stored choice,
     // which undoes the preview unless Save stored it first.
     $('form-settings').addEventListener('change', (e) => { if (e.target.name === 'theme') applyTheme(e.target.value); });
