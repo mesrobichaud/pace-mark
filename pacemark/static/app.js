@@ -130,6 +130,54 @@
     `/api/file?assignment_id=${encodeURIComponent(id)}&table=${table}${download ? '&download=1' : ''}`;
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
+  // ------------------------------------------------------------------ checkpoints: parts of a report (#22), as in the engine
+  const MAX_CHECKPOINTS = 20;
+  /** Expected seconds per checkpoint: its own time, or an even share of what the given times leave of the target. */
+  function cpTimes(plan, T) {
+    if (!plan || !plan.length) return [];
+    let given = 0;
+    let blank = 0;
+    for (const cp of plan) {
+      if (cp.target_s == null) blank += 1;
+      else given += cp.target_s;
+    }
+    const share = blank ? Math.max(0, T - given) / blank : 0;
+    return plan.map((cp) => (cp.target_s == null ? share : cp.target_s));
+  }
+  /** Where each checkpoint should end on the report's clock: running sums of cpTimes. */
+  function cpEnds(plan, T) {
+    let s = 0;
+    return cpTimes(plan, T).map((x) => (s += x));
+  }
+  const hasParts = (c) => !!c && (c.plan || []).length >= 2;
+  // As the store's has_checkpoints: it then writes the checkpoints CSV.
+  const hasCheckpointData = (a) => (a.checkpoints || []).length > 0 || a.reports.some((r) => (r.plan || []).length > 0);
+  const copyPlan = (plan) => (plan || []).map((cp) => (typeof cp === 'string' ? { name: cp, target_s: null }
+    : { name: cp.name, target_s: cp.target_s == null ? null : cp.target_s }));
+  /** "1:20 ahead", "0:40 behind" or "on time", for a checkpoint reached `d` seconds after its expected end. */
+  function aheadText(d) {
+    const r = Math.round(d);
+    return r < 0 ? `${hms(-r)} ahead` : r > 0 ? `${hms(r)} behind` : 'on time';
+  }
+  /** Read the checkpoints field: one part per line, "name" or "name mm:ss". Returns { list } or { error }. */
+  function parseCheckpoints(text, T) {
+    const list = [];
+    for (const raw of String(text || '').split('\n')) {
+      const line = raw.trim();
+      if (!line) continue;
+      const m = line.match(/^(.*\S)\s+(\d{1,4}(?::\d{1,2}){1,2})$/);
+      const t = m ? parseDuration(m[2]) : NaN;
+      list.push(Number.isFinite(t) ? { name: m[1].slice(0, 60).trim(), target_s: t }
+        : { name: line.slice(0, 60).trim(), target_s: null });
+    }
+    if (list.length === 1) return { error: 'Give at least two checkpoints, or none.' };
+    if (list.length > MAX_CHECKPOINTS) return { error: `At most ${MAX_CHECKPOINTS} checkpoints.` };
+    const given = list.reduce((s, cp) => s + (cp.target_s || 0), 0);
+    if (T > 0 && given > T) return { error: `Checkpoint times add up to ${hms(given)}, more than the target ${hms(T)}.` };
+    return { list };
+  }
+  const checkpointsText = (plan) => (plan || []).map((cp) => (cp.target_s == null ? cp.name : `${cp.name} ${hms(cp.target_s)}`)).join('\n');
+
   // ------------------------------------------------------------------ clock, corrected for server skew
   let offset = 0; // server clock minus local clock, ms
   const now = () => Date.now() + offset;
@@ -148,6 +196,7 @@
   let lastTick = Date.now();
   let lastBeat = 0;
   let lastFinishAt = 0;
+  let lastPartAt = 0;
   let editingIdx = null;
   let cue = { key: null, armed: false };
 
@@ -190,10 +239,25 @@
     a.open_count = a.n_total - a.graded - (a.aside || []).length;
   }
   const UNTOUCHED_S = 10; // as in the engine: a new report this short, with no label or breaks, is dropped on pick up
-  const newCurrent = (index, t, merge) => ({
+  const newCurrent = (index, t, merge, plan) => ({
     index, label: '', started: true, active_s_at_mark: 0, mark_ms: t,
     origin: 'new', picked_active_s: 0, merge_on_undo: merge, untouched_ok: true,
+    plan: copyPlan(plan), splits: [], split_ts_ms: [],
   });
+  // The report undo reopens: the most recently finished one, removed or not (as the engine's _last_finished).
+  function lastFinished(a) {
+    const fin = (r) => Date.parse(r.finish_ts);
+    const last = a.reports[a.reports.length - 1];
+    const gone = (a.discarded || []).reduce((m, r) => (!m || fin(r) > fin(m) ? r : m), null);
+    return gone && (!last || fin(gone) > fin(last)) ? gone : last || null;
+  }
+  /** The current report reached a checkpoint at or after the last finish, so undo takes the checkpoint back first. */
+  function lastIsCheckpoint(a) {
+    const ts = a.current.split_ts_ms || [];
+    if (!ts.length) return false;
+    const fin = lastFinished(a);
+    return !fin || Math.round(ts[ts.length - 1]) >= Date.parse(fin.finish_ts);
+  }
   // As the engine's _next_index: removed ("error") reports don't use up a number.
   function nextIndex(a) {
     const used = a.reports.map((r) => r.report_index);
@@ -218,7 +282,8 @@
   // Set-aside list bookkeeping, mirroring the engine's _park and _pick.
   function parkCurrent(a, active) {
     const c = a.current;
-    a.aside.push({ index: c.index, label: c.label || '', active_s: active, break_s_within: 0 });
+    a.aside.push({ index: c.index, label: c.label || '', active_s: active, break_s_within: 0,
+      plan: c.plan || [], splits: c.splits || [], split_ts_ms: c.split_ts_ms || [] });
     a.aside.sort((x, y) => x.index - y.index);
     a.closed.aside_active_s = (a.closed.aside_active_s || 0) + active;
     a.balance_aside_s = (a.balance_aside_s || 0) - Math.max(0, active - a.target_s);
@@ -230,6 +295,7 @@
     a.current = {
       index: entry.index, label: entry.label, started: true, active_s_at_mark: entry.active_s, mark_ms: t,
       origin, picked_active_s: entry.active_s, merge_on_undo: false, untouched_ok: true,
+      plan: entry.plan || [], splits: entry.splits || [], split_ts_ms: entry.split_ts_ms || [],
     };
   }
 
@@ -347,33 +413,33 @@
           label: label || String(c.index), start_ts: '', finish_ts: isoLocal(t), active_s: act, break_s_within: 0,
           target_s: a.target_s, deviation_s: act - a.target_s,
           deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100, excluded: false,
+          plan: c.plan || [], splits: c.splits || [], split_ts_ms: c.split_ts_ms || [],
         });
         a.graded += 1;
         a.closed.active_finished_s += act;
         a.balance_completed_s += a.target_s - act;
         if (isErrorLabel(label)) discardReport(a, a.reports[a.reports.length - 1]);
-        if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true);
+        if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true, a.checkpoints);
         else if (a.aside.length) pickAside(a, a.aside[0], t, 'auto'); // no new report left
-        else a.current = newCurrent(c.index + 1, t, true);
+        else a.current = newCurrent(c.index + 1, t, true, a.checkpoints);
         recomputeRemaining(a);
         break;
       }
       case 'REPORT_UNDONE': {
         // Reopen the most recently finished report, including one removed by the "error" label.
-        const fin = (r) => Date.parse(r.finish_ts);
-        let last = a.reports[a.reports.length - 1];
-        const gone = (a.discarded || []).reduce((m, r) => (!m || fin(r) > fin(m) ? r : m), null);
-        const wasGone = gone && (!last || fin(gone) > fin(last));
-        if (wasGone) last = gone;
+        const last = lastFinished(a);
         if (!last) return;
+        if (lastIsCheckpoint(a)) return; // the engine wants CHECKPOINT_UNDONE first
+        const wasGone = (a.discarded || []).includes(last);
         const c = a.current;
+        const cps = { plan: last.plan || [], splits: (last.splits || []).slice(), split_ts_ms: (last.split_ts_ms || []).slice() };
         const lastLabel = wasGone || last.label === String(last.report_index) ? '' : last.label;
         const running = c.mark_ms != null;
         if (c.merge_on_undo) {
           a.current = {
             index: last.report_index, label: lastLabel || c.label, started: true,
             active_s_at_mark: last.active_s + tcurAt(), mark_ms: running ? t : null,
-            origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+            origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false, ...cps,
           };
         } else {
           // The current report goes (back) to the set-aside list; after an automatic pick up, the time since
@@ -388,6 +454,7 @@
           a.current = {
             index: last.report_index, label: lastLabel, started: true, active_s_at_mark: last.active_s + extra,
             mark_ms: running ? t : null, origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+            ...cps,
           };
         }
         if (wasGone) {
@@ -406,8 +473,26 @@
       case 'REPORT_SET_ASIDE': {
         if (a.status !== 'running' || a.n_total - a.graded - a.aside.length < 2) return;
         parkCurrent(a, tcurAt());
-        a.current = newCurrent(nextIndex(a), t, false);
+        a.current = newCurrent(nextIndex(a), t, false, a.checkpoints);
         recomputeRemaining(a);
+        break;
+      }
+      case 'CHECKPOINT_REACHED': {
+        const c = a.current;
+        const n = (c.plan || []).length;
+        const k = (c.splits || []).length + 1;
+        if (a.status !== 'running' || !a.in_progress || n < 2 || k >= n) return;
+        if (p.report_index != null && p.report_index !== c.index) return;
+        if (p.checkpoint != null && p.checkpoint !== k) return;
+        c.splits = (c.splits || []).concat([tcurAt()]);
+        c.split_ts_ms = (c.split_ts_ms || []).concat([Math.floor(t)]);
+        break;
+      }
+      case 'CHECKPOINT_UNDONE': {
+        const c = a.current;
+        if (!(c.splits || []).length) return;
+        c.splits = c.splits.slice(0, -1);
+        c.split_ts_ms = (c.split_ts_ms || []).slice(0, -1);
         break;
       }
       case 'REPORT_PICKED_UP': {
@@ -416,7 +501,7 @@
         if (!entry) return;
         const c = a.current;
         const tc = tcurAt();
-        const untouched = c.origin === 'new' && !c.label && tc < UNTOUCHED_S && c.untouched_ok;
+        const untouched = c.origin === 'new' && !c.label && tc < UNTOUCHED_S && c.untouched_ok && !(c.splits || []).length;
         if (!untouched) parkCurrent(a, tc);
         pickAside(a, entry, t, 'picked');
         if (untouched) {
@@ -446,6 +531,11 @@
       }
       case 'PARAM_CHANGED':
         for (const k of ['n_total', 'target_s', 'name', 'course']) if (k in p) a[k] = p[k];
+        if ('checkpoints' in p) {
+          // Reports that have reached a checkpoint keep the checkpoints they were timed with.
+          a.checkpoints = copyPlan(p.checkpoints);
+          for (const x of [a.current].concat(a.aside)) if (!(x.splits || []).length) x.plan = copyPlan(a.checkpoints);
+        }
         recomputeRemaining(a);
         break;
       case 'ASSIGNMENT_COMPLETED':
@@ -470,6 +560,12 @@
     if (a.closed.overhead_s == null) a.closed.overhead_s = 0;
     if (a.closed.overhead_count == null) a.closed.overhead_count = 0;
     if (a.stats.session_overhead_s == null) a.stats.session_overhead_s = 0;
+    if (!a.checkpoints) a.checkpoints = [];
+    for (const x of [a.current].concat(a.aside || [], a.reports, a.discarded || [])) {
+      if (!x.plan) x.plan = [];
+      if (!x.splits) x.splits = [];
+      if (!x.split_ts_ms) x.split_ts_ms = [];
+    }
     return a;
   }
 
@@ -730,9 +826,42 @@
     toast(`Picked up #${idx}` + (parked ? `. #${prev} is set aside.` : '.'));
   }
 
+  // A report with checkpoints moves to its next part with C or Next part; Finish ends the last part.
+  const canNextPart = (a) => canFinish(a) && hasParts(a.current) && a.current.splits.length < a.current.plan.length - 1;
+  function doNextPart() {
+    const a = view;
+    if (!a || !hasParts(a.current) || a.status === 'completed') return;
+    if (!canFinish(a)) {
+      if (a.status === 'break') toast('Next part is disabled during a break. Resume first (Space).');
+      if (a.status === 'overhead') toast('Next part is disabled during overhead. End it first (O).');
+      return;
+    }
+    const c = a.current;
+    const k = c.splits.length + 1;
+    if (k >= c.plan.length) {
+      toast(`${c.plan[k - 1].name} is the last part. Finish (Enter) records it.`);
+      return;
+    }
+    const t = Date.now();
+    if (t - lastPartAt < FINISH_GUARD_MS) return; // guard against an accidental double press
+    lastPartAt = t;
+    sendEvent('CHECKPOINT_REACHED', { report_index: c.index, checkpoint: k });
+    const cur = view.current;
+    if (cur.splits.length !== k) return;
+    const end = cpEnds(cur.plan, view.target_s)[k - 1];
+    toast(`${cur.plan[k - 1].name} done, ${aheadText(cur.splits[k - 1] - end)}. Now ${cur.plan[k].name}.`);
+  }
+
   function doUndo() {
     const a = view;
-    if (!a || a.status === 'completed' || !(a.reports.length || (a.discarded || []).length)) return;
+    if (!a || a.status === 'completed') return;
+    if (lastIsCheckpoint(a)) {
+      const name = a.current.plan[a.current.splits.length - 1].name;
+      sendEvent('CHECKPOINT_UNDONE');
+      toast(`Undid the end of ${name}. Back on ${name}.`);
+      return;
+    }
+    if (!(a.reports.length || (a.discarded || []).length)) return;
     sendEvent('REPORT_UNDONE');
     toast(`Undid report #${view.current.index}`);
   }
@@ -1060,6 +1189,7 @@
           <a class="btn btn-small" href="${fileUrl(id, 'events', true)}">Events</a>
           <a class="btn btn-small" href="${fileUrl(id, 'reports', true)}">Reports</a>
           <a class="btn btn-small" href="${fileUrl(id, 'breaks', true)}">Breaks</a>
+          ${r.has_checkpoints ? `<a class="btn btn-small" href="${fileUrl(id, 'checkpoints', true)}">Checkpoints</a>` : ''}
           <button type="button" class="btn btn-small" data-regen="${esc(id)}">Regenerate summary</button>
         </div>
       </div>`;
@@ -1098,6 +1228,17 @@
     $('btn-finish').disabled = !canFinish(a);
     $('btn-finish').title = st === 'break' ? 'Disabled during a break'
       : st === 'overhead' ? 'Disabled during overhead' : a.remaining <= 0 ? 'All reports graded' : 'Enter';
+    const parts = !completed && a.remaining > 0 && hasParts(a.current);
+    show('btn-next-part', parts);
+    $('actions-running').classList.toggle('has-parts', parts);
+    show('legend-parts', parts);
+    if (parts) {
+      const next = $('btn-next-part');
+      next.disabled = !canNextPart(a);
+      const lastPart = a.current.splits.length >= a.current.plan.length - 1;
+      next.title = st === 'break' ? 'Disabled during a break'
+        : st === 'overhead' ? 'Disabled during overhead' : lastPart ? 'Last part: Finish records it' : 'C';
+    }
     const pause = $('btn-pause');
     pause.textContent = st === 'break' ? 'Resume' : st === 'overhead' ? 'End Overhead' : 'Pause';
     pause.classList.toggle('is-resume', st === 'break');
@@ -1105,7 +1246,9 @@
     pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
     pause.title = st === 'overhead' ? 'O' : 'Space / B';
     $('btn-start').disabled = st !== 'idle';
-    $('btn-undo').disabled = completed || !(a.reports.length || (a.discarded || []).length);
+    const undoPart = !completed && lastIsCheckpoint(a);
+    $('btn-undo').disabled = completed || !(undoPart || a.reports.length || (a.discarded || []).length);
+    $('btn-undo').textContent = undoPart ? 'Undo last part' : 'Undo last finish';
     $('btn-exclude').disabled = completed || !a.reports.length;
     const last = a.reports[a.reports.length - 1];
     $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
@@ -1156,6 +1299,7 @@
         <a class="btn" href="${fileUrl(id, 'events', true)}">Events CSV</a>
         <a class="btn" href="${fileUrl(id, 'reports', true)}">Reports CSV</a>
         <a class="btn" href="${fileUrl(id, 'breaks', true)}">Breaks CSV</a>
+        ${hasCheckpointData(a) ? `<a class="btn" href="${fileUrl(id, 'checkpoints', true)}">Checkpoints CSV</a>` : ''}
         <button type="button" class="btn" data-regen="${esc(id)}">Regenerate summary</button>
         <button type="button" class="btn" data-action="to-list">Assignments</button>
       </div>`;
@@ -1312,6 +1456,7 @@
       <a href="${fileUrl(id, 'events', true)}">Events CSV</a>
       <a href="${fileUrl(id, 'reports', true)}">Reports CSV</a>
       <a href="${fileUrl(id, 'breaks', true)}">Breaks CSV</a>
+      ${hasCheckpointData(a) ? `<a href="${fileUrl(id, 'checkpoints', true)}">Checkpoints CSV</a>` : ''}
       <a href="/api/file?table=assignments&amp;download=1">Assignments CSV (all)</a>
       ${done ? `<hr><a href="${fileUrl(id, 'summary_html')}" target="_blank" rel="noopener">Open summary</a>
       <a href="${fileUrl(id, 'summary_md', true)}">Summary (MD)</a>` : ''}
@@ -1396,6 +1541,47 @@
     wm.style.display = warnAt >= T || hide ? 'none' : '';
   }
 
+  let cpKey = ''; // checkpoint ticks last drawn
+  /**
+   * A tick across the ring where each part but the last should end. A reached part's tick turns green
+   * when it was reached by then (ahead) and red when later (behind); a tick the timer has passed
+   * before its part was reached turns red too.
+   */
+  function renderCpMarks(a, tcur, T, hide) {
+    const c = a.current;
+    const marks = [];
+    if (!hide && T > 0 && hasParts(c)) {
+      const ends = cpEnds(c.plan, T);
+      for (let k = 0; k < c.plan.length - 1; k++) {
+        if (ends[k] >= T) break;
+        const reached = k < c.splits.length;
+        const cls = reached ? (c.splits[k] <= ends[k] ? 'ahead' : 'behind')
+          : tcur > ends[k] ? 'behind' : k === c.splits.length ? 'next' : '';
+        marks.push([((360 * ends[k]) / T).toFixed(2), cls]);
+      }
+    }
+    const key = marks.map((m) => m.join(':')).join('|');
+    if (key === cpKey) return;
+    cpKey = key;
+    $('cur-cp-marks').innerHTML = marks.map(([deg, cls]) => `<g transform="rotate(${deg} 60 60)">
+      <line class="cp-gap" x1="60" y1="2.5" x2="60" y2="13.5"/><line class="cp-mark ${cls}" x1="60" y1="2.5" x2="60" y2="13.5"/></g>`).join('');
+  }
+
+  /** The sub-line while timing a report with checkpoints: "Report #9 · Q2 of 4 · 1:10 left for Q2 · Q1 0:20 ahead". */
+  function partLine(a, name, tcur) {
+    const c = a.current;
+    const n = c.plan.length;
+    const k = Math.min(c.splits.length, n - 1);
+    const ends = cpEnds(c.plan, a.target_s);
+    const cp = c.plan[k].name;
+    // "Q2 of 4" when the name already ends in its number, "Rubric (4 of 4)" otherwise
+    const bits = [name, new RegExp(`(^|\\D)${k + 1}$`).test(cp) ? `${cp} of ${n}` : `${cp} (${k + 1} of ${n})`];
+    const left = ends[k] - tcur;
+    bits.push(left >= 0 ? `${hms(left, true)} left for ${cp}` : `${hms(-left, true)} over for ${cp}`);
+    if (k > 0) bits.push(`${c.plan[k - 1].name} ${aheadText(c.splits[k - 1] - ends[k - 1])}`);
+    return bits.join(' · ');
+  }
+
   function setVal(id, text, cls) {
     const el = $(id);
     if (el.textContent !== text) el.textContent = text;
@@ -1449,7 +1635,8 @@
     setVal('cur-timer', timerText);
     setVal('mini-timer', timerText);
     setVal('mini-of', allDone ? '' : `/ ${hms(T)}`);
-    setVal('mini-title', title);
+    const parts = !allDone && st !== 'completed' && hasParts(a.current);
+    setVal('mini-title', parts ? `${title} · ${a.current.plan[Math.min(a.current.splits.length, a.current.plan.length - 1)].name}` : title);
     const mini = $('minibar');
     if (mini.dataset.state !== state) mini.dataset.state = state;
     if (mini.style.getPropertyValue('--pace') !== pace) mini.style.setProperty('--pace', pace);
@@ -1457,6 +1644,7 @@
     $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
     setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
     renderRing(L.tcur, T, warnAt, overAt, allDone);
+    renderCpMarks(a, L.tcur, T, allDone || st === 'completed');
 
     let sub = '';
     if (state === 'completed') sub = '';
@@ -1470,7 +1658,8 @@
       sub = a.current.active_s_at_mark > 0
         ? `Session ended. ${name} continues from ${hms(L.tcur, true)} on Start session.`
         : `Start a session to begin timing report #${a.current.index}.`;
-    } else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
+    } else if (parts) sub = partLine(a, name, L.tcur);
+    else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
     else sub = `${hms(T - L.tcur, true)} left of ${hms(T)} target`;
     setVal('cur-sub', sub);
     if (st === 'break') setVal('break-timer', hms(L.breakCur, true));
@@ -1615,6 +1804,7 @@
     f.n_total.value = a.n_total;
     f.n_total.min = Math.max(1, a.graded);
     f.target.value = hms(a.target_s);
+    f.checkpoints.value = checkpointsText(a.checkpoints);
     f.warn_ratio.value = s.warn_ratio;
     f.over_ratio.value = s.over_ratio;
     f.gap_prompt_s.value = s.gap_prompt_s;
@@ -1648,6 +1838,9 @@
       if (course !== (a.course || '')) param.course = course;
       if (Number.isInteger(n) && n !== a.n_total) param.n_total = n;
       if (tgt > 0 && tgt !== a.target_s) param.target_s = tgt;
+      const cps = parseCheckpoints(f.checkpoints.value, tgt > 0 ? tgt : a.target_s);
+      if (cps.error) bad(f.checkpoints, cps.error);
+      else if (JSON.stringify(cps.list) !== JSON.stringify(copyPlan(a.checkpoints))) param.checkpoints = cps.list;
     }
     const warn = Number(f.warn_ratio.value);
     const over = Number(f.over_ratio.value);
@@ -1713,14 +1906,21 @@
     if (!name) bad(f.name, 'Name is required.');
     if (!nText || !Number.isInteger(n) || n < 1) bad(f.n_total, 'Number of reports must be a whole number of at least 1.');
     if (!(tgt > 0)) bad(f.target, 'Target must be mm:ss (for example 15:00) and greater than zero.');
+    const cps = parseCheckpoints(f.checkpoints.value, tgt);
+    if (cps.error) {
+      bad(f.checkpoints, cps.error);
+      $('create-parts').open = true;
+    }
     if (errs.length) {
       errEl.textContent = errs.join(' ');
       errEl.hidden = false;
       return;
     }
     errEl.hidden = true;
+    const body = { name, course, n_total: n, target_s: tgt, ts_ms: Math.round(now()) };
+    if (cps.list.length) body.checkpoints = cps.list;
     try {
-      const r = await apiPost('/api/assignments', { name, course, n_total: n, target_s: tgt, ts_ms: Math.round(now()) });
+      const r = await apiPost('/api/assignments', body);
       if (!r.ok) {
         errEl.textContent = r.body.error || `Could not create the assignment (${r.status}).`;
         errEl.hidden = false;
@@ -1734,6 +1934,7 @@
     }
     f.reset();
     f.target.value = '15:00';
+    $('create-parts').open = false;
     screen = 'tracker';
     render();
     toast(`Created “${name}”. Press Start session when you begin.`);
@@ -1821,6 +2022,12 @@
         e.preventDefault();
         if (!e.repeat) doToggleExclude(null);
         break;
+      case 'c':
+        if (hasParts(view.current) && view.status !== 'completed') {
+          e.preventDefault();
+          if (!e.repeat) doNextPart();
+        }
+        break;
       case 'l':
         if (view.status !== 'completed') {
           e.preventDefault();
@@ -1863,6 +2070,8 @@
     $('btn-finish').addEventListener('click', doFinish);
     $('btn-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     $('mini-finish').addEventListener('click', doFinish);
+    $('btn-next-part').addEventListener('click', doNextPart);
+    $('mini-next').addEventListener('click', doNextPart);
     $('mini-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     window.addEventListener('scroll', scheduleMini, { passive: true });
     window.addEventListener('resize', scheduleMini);
@@ -2019,6 +2228,11 @@
       const mp = $('mini-pause');
       mf.disabled = fin.disabled;
       mf.title = fin.title;
+      const next = $('btn-next-part');
+      const mn = $('mini-next');
+      mn.hidden = next.hidden;
+      mn.disabled = next.disabled;
+      mn.title = next.title;
       if (mp.textContent !== pause.textContent) mp.textContent = pause.textContent;
       mp.disabled = pause.disabled;
       mp.title = pause.title;

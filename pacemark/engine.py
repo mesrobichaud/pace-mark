@@ -95,7 +95,7 @@ def parse_checkpoints(value: Any) -> List[Dict[str, Any]]:
             cp = {"name": cp}
         if not isinstance(cp, dict):
             raise EventError(f"Checkpoint {i} must have a name")
-        name = str(cp.get("name", "") or "").strip()[:CHECKPOINT_NAME_MAX]
+        name = str(cp.get("name", "") or "").strip()[:CHECKPOINT_NAME_MAX].strip()
         if not name:
             raise EventError(f"Checkpoint {i} needs a name")
         t = cp.get("target_s")

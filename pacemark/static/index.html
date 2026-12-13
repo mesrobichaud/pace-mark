@@ -49,6 +49,13 @@
       <div class="field field-submit">
         <button type="submit" class="btn btn-primary">Create and open</button>
       </div>
+      <details class="parts field-full" id="create-parts">
+        <summary>Checkpoints within each report (optional)</summary>
+        <label class="field">
+          <span>One part per line. Add mm:ss for its own time; parts without a time share what is left of the target.</span>
+          <textarea name="checkpoints" rows="4" maxlength="2000" placeholder="Q1 3:00&#10;Q2 5:00&#10;Q3&#10;Rubric + comments"></textarea>
+        </label>
+      </details>
       <p class="form-error field-full" id="create-error" role="alert" hidden></p>
     </form>
   </section>
@@ -102,6 +109,7 @@
         <span class="mini-title" id="mini-title"></span>
         <div class="mini-actions">
           <button type="button" class="btn btn-small btn-primary" id="mini-finish" title="Enter">Finish</button>
+          <button type="button" class="btn btn-small" id="mini-next" title="C" hidden>Next part</button>
           <button type="button" class="btn btn-small" id="mini-pause">Pause</button>
         </div>
       </div>
@@ -122,6 +130,7 @@
       <!-- app.js draws one block per few seconds of the target into #cur-blocks -->
       <svg viewBox="0 0 120 120" aria-hidden="true">
         <g id="cur-blocks"></g>
+        <g id="cur-cp-marks"></g><!-- a tick where each checkpoint should end -->
         <line class="ring-tick" id="cur-warn-mark" x1="60" y1="1" x2="60" y2="3.5"/>
       </svg>
       <div class="ring-in">
@@ -150,6 +159,7 @@
 
     <div class="actions" id="actions-running">
       <button type="button" class="btn btn-huge btn-primary" id="btn-finish">Finish Report</button>
+      <button type="button" class="btn btn-huge" id="btn-next-part" title="C" hidden>Next part</button>
       <button type="button" class="btn btn-huge" id="btn-pause">Pause</button>
     </div>
     <div class="actions" id="actions-idle" hidden>
@@ -280,6 +290,7 @@
 
   <div class="legend" aria-label="Keyboard shortcuts">
     <span><kbd>Enter</kbd> finish (start session when idle)</span>
+    <span id="legend-parts" hidden><kbd>C</kbd> next part</span>
     <span><kbd>Space</kbd>/<kbd>B</kbd> pause / resume</span>
     <span><kbd>O</kbd> overhead / end overhead</span>
     <span><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Z</kbd> undo</span>
@@ -316,8 +327,11 @@
         <label class="field"><span>Course</span><input type="text" name="course" maxlength="80"></label>
         <label class="field"><span>Reports (N)</span><input type="number" name="n_total" min="1" step="1" inputmode="numeric"></label>
         <label class="field"><span>Target (mm:ss)</span><input type="text" name="target" inputmode="numeric"></label>
+        <label class="field field-full"><span>Checkpoints within each report (optional): one part per line, with mm:ss for its own time</span>
+          <textarea name="checkpoints" rows="3" maxlength="2000" placeholder="Q1 3:00&#10;Q2 5:00&#10;Q3&#10;Rubric + comments"></textarea></label>
       </div>
-      <p class="muted small">Changes to N and T are logged; finished reports keep the target that was in effect.</p>
+      <p class="muted small">Changes to N and T are logged; finished reports keep the target that was in effect.
+        Changed checkpoints apply to reports that have not reached a checkpoint yet.</p>
     </fieldset>
     <fieldset>
       <legend>Display</legend>

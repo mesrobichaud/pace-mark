@@ -230,14 +230,18 @@ a { color: var(--text); }
 .field-wide { grid-column: span 2; }
 .field-full { grid-column: 1 / -1; }
 .req { font-style: normal; font-weight: 400; opacity: .8; }
-.field input, .input {
+.field input, .field textarea, .input {
   width: 100%; min-height: 40px; padding: 8px 12px;
   border: 0; border-radius: 10px;
   background: var(--fill); color: var(--text); font: inherit;
 }
-.field input::placeholder, .input::placeholder { color: var(--faint); }
-.field input:focus, .input:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
-.field input[aria-invalid="true"] { box-shadow: 0 0 0 2px var(--bad); }
+.field textarea { resize: vertical; line-height: 1.4; }
+.field input::placeholder, .field textarea::placeholder, .input::placeholder { color: var(--faint); }
+.field input:focus, .field textarea:focus, .input:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+.field input[aria-invalid="true"], .field textarea[aria-invalid="true"] { box-shadow: 0 0 0 2px var(--bad); }
+/* Checkpoints in the new-assignment form, folded away until opened */
+.parts summary { cursor: pointer; font-size: .85rem; color: var(--muted); font-weight: 500; }
+.parts .field { margin-top: 8px; }
 .form-error { color: var(--bad); margin: 6px 0 0; font-weight: 500; }
 fieldset { border: 0; border-radius: 12px; margin: 0 0 12px; padding: 12px 14px 14px; background: var(--surface-2); }
 legend { float: left; width: 100%; padding: 0; margin-bottom: 10px; font-weight: 600; font-size: .9rem; }
@@ -367,6 +371,16 @@ legend + * { clear: both; }
 #btn-pause.is-resume { background: var(--break-strong); color: #fff; }
 #btn-pause.is-end-overhead { background: var(--overhead-strong); color: #fff; }
 #btn-pause.is-resume:hover:not(:disabled), #btn-pause.is-end-overhead:hover:not(:disabled) { filter: brightness(1.1); }
+
+/* Checkpoints (#22): Next part sits between Finish and Pause. A tick across the ring marks where each
+   part should end: green once reached by then, red once reached later or passed before it was reached. */
+.actions.has-parts { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr); }
+.actions.has-parts .btn-huge { padding-left: 12px; padding-right: 12px; }
+.cp-gap { stroke: var(--surface); stroke-width: 3.4px; stroke-linecap: round; }
+.cp-mark { stroke: var(--faint); stroke-width: 1.6px; stroke-linecap: round; }
+.cp-mark.next { stroke: var(--text); }
+.cp-mark.ahead { stroke: var(--good); }
+.cp-mark.behind { stroke: var(--ring-bad); }
 
 .completed-panel { display: flex; flex-direction: column; gap: 12px; }
 
@@ -570,7 +584,9 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
   .stat-v { font-size: 1.35rem; }
   .stat-group { gap: 8px; }
   .field-wide { grid-column: 1 / -1; }
-  .actions { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .actions, .actions.has-parts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .actions.has-parts #btn-finish { grid-column: 1 / -1; } /* Finish on its own row, Next part and Pause under it */
+  .mini-actions #mini-next { display: none; }
   .legend { display: none; }
   .table { font-size: .86rem; }
   .table th, .table td { padding: 6px 4px; }
