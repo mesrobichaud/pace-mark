@@ -238,8 +238,12 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
         rows = []
         for r in removed:
             s, e = _dt_pair(r["start_ts"], r["end_ts"])
-            counted = (f"active time on report #{r['during_report_index']}" if r["count_as"] == "report"
-                       else "not counted")
+            if r["count_as"] == "report":
+                counted = f"active time on report #{r['during_report_index']}"
+            elif r["duration_s"] == 0:  # an open break, removed by ending the session when it started
+                counted = "not counted; the session ended when the break started"
+            else:
+                counted = "not counted"
             rows.append([_num(r["break_index"]), _num(r["session_id"]), s, e,
                          _dur(r["duration_s"]) if r["duration_s"] != "" else DASH, counted])
         b.append(("p", "Removed breaks are not in the figures above. A break removed without marking time "
