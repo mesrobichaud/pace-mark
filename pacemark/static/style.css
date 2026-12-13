@@ -298,6 +298,18 @@ legend + * { clear: both; }
 .timer { font-size: 23cqw; font-weight: 600; line-height: 1; letter-spacing: -.02em; font-feature-settings: "tnum"; }
 .timer.timer-long { font-size: 17cqw; }
 .ring-of { margin-top: 6px; color: var(--muted); font-size: max(.8rem, 5.2cqw); }
+/* While a report is timed or paused, clicking the timer opens a field to correct its elapsed time. */
+.timer.is-editable, .mini-timer.is-editable { cursor: pointer; border-radius: 10px; transition: background-color .15s; }
+.timer.is-editable { padding: 0 .08em; margin: 0 -.08em; }
+.mini-timer.is-editable { padding: 0 4px; margin: 0 -4px; border-radius: 6px; }
+.timer.is-editable:hover, .mini-timer.is-editable:hover { background: var(--fill); }
+.timer.is-editable:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+.timer-edit {
+  width: 5.6ch; padding: 0 .08em; border: 0; border-radius: 10px; text-align: center;
+  font-size: 17cqw; background: var(--fill); color: var(--text);
+}
+.timer-edit:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+.timer-edit[aria-invalid="true"] { box-shadow: 0 0 0 2px var(--bad); }
 
 .current-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 /* The head buttons fill the rest of the title's line, right-aligned. When both don't fit there,

@@ -426,6 +426,29 @@
         recomputeRemaining(a);
         break;
       }
+      case 'REPORT_TIME_ADJUSTED': {
+        // As the engine: removed time counts as break time; added time is kept apart, as it is not in the wall-clock time.
+        if ((a.status !== 'running' && a.status !== 'break') || !a.in_progress || p.report_index !== a.current.index) return;
+        const v = Number(p.elapsed_s);
+        if (!Number.isInteger(v) || v < 0) return;
+        const c = a.current;
+        const old = tcurAt();
+        if (old > v) {
+          a.closed.break_s += old - v;
+          a.stats.session_break_s += old - v;
+        } else {
+          a.closed.added_s = (a.closed.added_s || 0) + (v - old);
+        }
+        c.active_s_at_mark = v;
+        if (c.mark_ms != null) c.mark_ms = t;
+        c.picked_active_s = Math.min(c.picked_active_s, v);
+        c.untouched_ok = false;
+        (a.adjustments = a.adjustments || []).push({
+          ts: isoLocal(t), report_index: c.index, session_id: a.open_session ? a.open_session.id : 0,
+          old_s: iround(old), new_s: v, change_s: v - iround(old),
+        });
+        break;
+      }
       case 'REPORT_EXCLUDED': {
         const r = a.reports.find((x) => x.report_index === p.report_index);
         if (!r) return;
@@ -750,6 +773,67 @@
       sendEvent('SESSION_END');
       toast('Session ended. Timing resumes with Start session.');
     }
+  }
+
+  // ------------------------------------------------------------------ correcting the current report's elapsed time
+  // Clicking the timer swaps it for a text field. Enter saves a REPORT_TIME_ADJUSTED event; Esc or leaving the field
+  // cancels. The timer keeps running while the field is open.
+  let timeEdit = null; // { index, text } while the field is open
+  const canEditTime = (a) => !!a && (a.status === 'running' || a.status === 'break') && !!a.in_progress;
+  const mss = (sec) => {
+    const s = Math.max(0, Math.floor(sec + 1e-6));
+    return `${Math.floor(s / 60)}:${p2(s % 60)}`;
+  };
+
+  function openTimeEdit(fromMini) {
+    const a = view;
+    if (!canEditTime(a) || screen !== 'tracker') return;
+    const inp = $('cur-timer-edit');
+    if (!timeEdit) {
+      timeEdit = { index: a.current.index, text: mss(liveOf(a, now()).tcur) };
+      inp.value = timeEdit.text;
+      inp.removeAttribute('aria-invalid');
+    }
+    renderTracker();
+    if (fromMini === true) {
+      // The field is on the card; bring the card into view first.
+      $('cur-ring').scrollIntoView({ block: 'center' });
+      inp.focus({ preventScroll: true });
+    } else {
+      inp.focus();
+    }
+    inp.select();
+  }
+  function closeTimeEdit() {
+    if (!timeEdit) return;
+    timeEdit = null;
+    const inp = $('cur-timer-edit');
+    if (document.activeElement === inp) inp.blur();
+    if (view && screen === 'tracker') renderTracker();
+  }
+  function saveTimeEdit() {
+    const ed = timeEdit;
+    if (!ed) return;
+    const inp = $('cur-timer-edit');
+    const text = inp.value.trim();
+    const secs = text === ed.text ? null : parseDuration(text); // null: unchanged
+    if (secs !== null && !Number.isFinite(secs)) {
+      inp.setAttribute('aria-invalid', 'true');
+      toast('Enter the elapsed time as m:ss, for example 7:30.', 'error');
+      return;
+    }
+    const a = view;
+    closeTimeEdit();
+    if (secs === null) return;
+    if (!canEditTime(a) || a.current.index !== ed.index) {
+      toast('The elapsed time can be corrected only while a report is timed or paused.');
+      return;
+    }
+    const before = liveOf(a, now()).tcur;
+    sendEvent('REPORT_TIME_ADJUSTED', { report_index: ed.index, elapsed_s: secs });
+    const d = secs - before;
+    toast(`Report #${ed.index} set to ${hms(secs)}`
+      + (d <= -1 ? `: ${hms(-d)} removed, counted as break time.` : d >= 1 ? `: ${hms(d)} added.` : '.'), null, 4000);
   }
 
   // ------------------------------------------------------------------ break and overhead drafts, with the reason picked while open
@@ -1091,7 +1175,29 @@
     asideBtn.title = asideBtn.disabled ? 'No other report left to start' : 'Keep this report\'s time and start the next one';
     renderAside(a);
     show('completed-panel', completed);
-    show('cur-timer', !completed);
+    // The elapsed-time field closes when the report it was opened for is no longer timed or paused.
+    const editable = canEditTime(a);
+    if (timeEdit && (!editable || a.current.index !== timeEdit.index)) {
+      timeEdit = null;
+      if (document.activeElement === $('cur-timer-edit')) $('cur-timer-edit').blur();
+    }
+    show('cur-timer', !completed && !timeEdit);
+    show('cur-timer-edit', !!timeEdit);
+    show('cur-of', !timeEdit);
+    show('cur-timer-hint', !!timeEdit);
+    for (const id of ['cur-timer', 'mini-timer']) {
+      const el = $(id);
+      el.classList.toggle('is-editable', editable);
+      el.title = editable ? 'Click to correct the elapsed time' : '';
+    }
+    const curTimer = $('cur-timer');
+    if (editable) {
+      curTimer.tabIndex = 0;
+      curTimer.setAttribute('role', 'button');
+    } else {
+      curTimer.removeAttribute('tabindex');
+      curTimer.removeAttribute('role');
+    }
     show('cur-sub', !completed);
     $('cur-ring').hidden = completed;
 
@@ -1512,6 +1618,9 @@
     setVal('e-wall', hms(L.wall, true));
     setVal('e-ontask', hms(L.onTask, true));
     setVal('e-active', hms(L.active, true));
+    // Time added by correcting a report's elapsed time is not in the wall-clock time, so say how much there is.
+    const added = a.closed.added_s || 0;
+    setVal('e-active-n', added >= 1 ? `report time only · ${hms(added)} added by correction` : 'report time only');
     setVal('e-overhead', hms(L.ovh, true));
     const oc = a.closed.overhead_count;
     const share = L.onTask >= 1 && L.ovh > 0 ? ` · ${Math.round((100 * L.ovh) / L.onTask)} % of on task` : '';
@@ -1866,6 +1975,30 @@
     $('mini-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     window.addEventListener('scroll', scheduleMini, { passive: true });
     window.addEventListener('resize', scheduleMini);
+    // correcting the elapsed time: click the timer on the card or in the compact bar
+    const curTimer = $('cur-timer');
+    const timeInput = $('cur-timer-edit');
+    curTimer.addEventListener('click', () => openTimeEdit(false));
+    curTimer.addEventListener('keydown', (e) => {
+      if (!canEditTime(view) || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      e.stopPropagation(); // not Finish or Pause
+      if (!e.repeat) openTimeEdit(false);
+    });
+    $('mini-timer').addEventListener('click', () => openTimeEdit(true));
+    timeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) saveTimeEdit();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTimeEdit();
+      }
+    });
+    timeInput.addEventListener('input', () => timeInput.removeAttribute('aria-invalid'));
+    timeInput.addEventListener('blur', () => { if (timeEdit) closeTimeEdit(); });
     $('btn-overhead').addEventListener('click', doOverheadToggle);
     $('btn-aside').addEventListener('click', doSetAside);
     $('btn-start').addEventListener('click', doStart);
