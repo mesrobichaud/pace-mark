@@ -44,6 +44,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "audio_cue": False,         # single cue when t_cur reaches T
     "wake_lock": True,          # NFR-6
     "gap_prompt_s": 60,         # FR-18: prompt when the page was gone longer than this
+    "idle_prompt_min": 10,      # issue #6: ask about time away after this long without input; 0 = off
+    "break_check_min": 5,       # issue #6: "Still on break?" banner after this long on a break; 0 = off
+    "break_check_tone": False,  # soft tone when that banner appears
 }
 
 

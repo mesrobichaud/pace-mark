@@ -155,6 +155,17 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
     if st["overhead_s"]:
         b.append(("p", "Budget, balance and all report statistics cover report time only; "
                        "overhead is counted in on-task time."))
+    if st["adjustments"]:
+        n = len(st["adjustments"])
+        note = (f"The elapsed time of a report was corrected {n} time{'s' if n != 1 else ''}. "
+                "Time removed from a report counts as break time.")
+        if st["added_s"]:
+            note += (f" Time added to a report ({_dur(st['added_s'])} in all) was not timed, so it is not in the "
+                     "wall-clock time: wall-clock + added = active + overhead + breaks.")
+        b.append(("p", note))
+        b.append(("table", ["Corrected at", "Session", "Report #", "From", "To", "Change"],
+                  [[_dt(x["ts"]), _num(x["session_id"]), _num(x["report_index"]), _dur(x["old_s"]),
+                    _dur(x["new_s"]), _sdur(x["change_s"])] for x in st["adjustments"]], "trrrrr"))
 
     # ---- 4. Report durations
     b.append(("h2", "Report duration statistics"))
