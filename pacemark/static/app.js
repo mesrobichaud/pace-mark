@@ -164,7 +164,10 @@
   function liveOf(a, t) {
     const c = a.current;
     const tcur = c.active_s_at_mark + (c.mark_ms != null ? Math.max(0, (t - c.mark_ms) / 1000) : 0);
-    const wall = a.closed.wall_s + (a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : 0);
+    // The open session's wall time leaves out breaks removed without marking time.
+    const openWall = a.open_session
+      ? Math.max(0, (t - a.open_session.start_ms) / 1000 - (a.open_session.removed_s || 0)) : 0;
+    const wall = a.closed.wall_s + openWall;
     const breakCur = a.open_break ? Math.max(0, (t - a.open_break.start_ms) / 1000) : 0;
     const brk = a.closed.break_s + breakCur;
     const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
@@ -177,7 +180,7 @@
     const balance = a.balance_completed_s + (a.balance_aside_s || 0) - (a.in_progress ? over : 0);
     const remaining = Math.max(0, a.remaining);
     const projLeft = Math.max(0, remaining * a.pace_s - asideActive - (a.in_progress ? tcur : 0));
-    const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
+    const sessWall = a.open_session ? openWall : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
     const sessOverhead = a.stats.session_overhead_s + ohCur;
     return {
@@ -270,13 +273,19 @@
       }
       a.open_overhead = null;
     };
-    const endSession = () => {
+    const endSession = (end) => {
       if (a.status === 'running') a.current.active_s_at_mark = tcurAt();
       if (a.status === 'break') closeBreak();
       if (a.status === 'overhead') closeOverhead();
-      const w = Math.max(0, (t - a.open_session.start_ms) / 1000);
+      const at = end == null ? t : end;
+      const w = Math.max(0, (at - a.open_session.start_ms) / 1000 - (a.open_session.removed_s || 0));
       a.closed.wall_s += w;
       a.stats.session_wall_closed_s = w;
+      const row = a.sessions.find((s) => s.id === a.open_session.id);
+      if (row) {
+        row.end_ts = isoLocal(at);
+        row.wall_s = iround(w);
+      }
       a.open_session = null;
       a.current.mark_ms = null;
       a.status = 'idle';
@@ -306,11 +315,63 @@
         a.current.mark_ms = null;
         a.status = 'break';
         a.current.untouched_ok = false;
-        const idx = a.breaks.length + 1;
+        const idx = a.breaks.length + (a.removed_breaks || []).length + 1; // a removed break keeps its number
         a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.break_count += 1;
         a.breaks.push({ break_index: idx, session_id: a.open_session ? a.open_session.id : 0, start_ts: isoLocal(t),
-          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break' });
+          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break',
+          can_mark: !!a.in_progress });
+        break;
+      }
+      case 'BREAK_REMOVED': {
+        // As the engine's _break_removed. "none" takes the time out of the session's wall time;
+        // "report" counts it as active time on the report the break interrupted.
+        const i = a.breaks.findIndex((x) => x.break_index === p.break_index);
+        if (i < 0) return;
+        const row = a.breaks[i];
+        if (row.end_ts === '' || row.end_ts == null) {
+          // The open break: end the session when it started. The break has no length, so nothing to close.
+          if (p.count_as !== 'none' || a.status !== 'break' || !a.open_break || !a.open_session) return;
+          const start = a.open_break.start_ms;
+          a.open_break = null;
+          a.status = 'idle';
+          endSession(start);
+        } else {
+          const d = Number(row.duration_s) || 0;
+          const sameSession = a.stats && row.session_id === a.stats.session_id;
+          if (p.count_as === 'none') {
+            if (a.open_session && a.open_session.id === row.session_id) {
+              a.open_session.removed_s = (a.open_session.removed_s || 0) + d;
+            } else {
+              const s = a.sessions.find((x) => x.id === row.session_id);
+              if (s && s.wall_s != null) s.wall_s -= d;
+              a.closed.wall_s -= d;
+              if (sameSession) a.stats.session_wall_closed_s -= d;
+            }
+          } else if (p.count_as === 'report' && row.can_mark) {
+            const k = row.during_report_index;
+            const entry = a.aside.find((x) => x.index === k);
+            const r = a.reports.find((x) => x.report_index === k);
+            if (a.current.index === k && a.in_progress) {
+              a.current.active_s_at_mark += d;
+            } else if (entry) {
+              a.balance_aside_s += Math.max(0, entry.active_s - a.target_s) - Math.max(0, entry.active_s + d - a.target_s);
+              entry.active_s += d;
+              a.closed.aside_active_s += d;
+            } else if (r) {
+              r.active_s += d;
+              r.deviation_s = r.active_s - r.target_s;
+              r.deviation_pct = Math.round((10000 * r.deviation_s) / r.target_s) / 100;
+              a.closed.active_finished_s += d;
+              a.balance_completed_s -= d;
+            } else return;
+          } else return;
+          a.closed.break_s -= d;
+          if (sameSession) a.stats.session_break_s -= d;
+        }
+        a.breaks.splice(i, 1);
+        a.closed.break_count -= 1;
+        (a.removed_breaks = a.removed_breaks || []).push(Object.assign({}, row, { count_as: p.count_as }));
         break;
       }
       case 'OVERHEAD_START': {
@@ -484,6 +545,7 @@
   function normalize(a) {
     if (!a) return a;
     if (!a.overhead) a.overhead = [];
+    if (!a.removed_breaks) a.removed_breaks = [];
     if (a.open_overhead === undefined) a.open_overhead = null;
     if (a.closed.overhead_s == null) a.closed.overhead_s = 0;
     if (a.closed.overhead_count == null) a.closed.overhead_count = 0;
@@ -978,13 +1040,22 @@
     $('gap-text').innerHTML = `${lead} ${where} How should this gap be counted?`;
     const stopped = ['session_end', 'I stopped', `End the session at ${at}; the gap is not counted`];
     let opts;
-    if (st === 'break') {
+    if (st === 'break' && a.open_break) {
+      // A long gap during a break: the break may have been left open by mistake, for example overnight.
+      const since = clockWithDay(a.open_break.start_ms);
+      const long = hms((now() - a.open_break.start_ms) / 1000, true);
+      $('gap-text').innerHTML = `${lead} You've been on a break since ${esc(since)} (<strong>${long}</strong>). `
+        + 'Keep it as a break, or end the session when the break started?';
       opts = [
+        ['break', 'Keep it as a break', 'Keep counting it as break time'],
+        ['remove-break', `End the session at ${since}`, 'Remove the break; its time is not counted'],
         ['active', 'I was grading again', `End the break at ${at}; count the rest as active time on report #${k}`],
         ['overhead', 'I was doing overhead work', `End the break at ${at}; record the rest as overhead`],
-        ['break', 'Still on break', 'Keep counting it as break time'],
-        stopped,
       ];
+      // "I stopped" differs from ending at the break's start only when the break was already running before the gap.
+      if (info.startMs - a.open_break.start_ms >= 1000) {
+        opts.push(['session_end', 'I stopped', `End the session at ${at}; keep the break until then`]);
+      }
     } else if (st === 'overhead') {
       opts = [
         ['overhead', 'Still on overhead', 'Keep counting it as overhead'],
@@ -1010,7 +1081,14 @@
     if (!info) return;
     gapPending = null;
     $('dlg-gap').close();
-    if (view && view.open_session) {
+    if (cls === 'remove-break') {
+      const ob = view && view.status === 'break' && view.open_break;
+      if (ob) {
+        sendEvent('BREAK_REMOVED', { break_index: ob.index, count_as: 'none' });
+        lsSet(LS_BREAK, null);
+        toast(`Session ended at ${clockWithDay(ob.start_ms)}. The break is removed and not counted.`, null, 4000);
+      }
+    } else if (view && view.open_session) {
       // A break that goes on was just answered for, so the break check waits a full interval again.
       if (view.status === 'break') snoozeBreakCheck();
       sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso }, info.endMs);
@@ -1432,6 +1510,7 @@
 
   const CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg>';
   const PENCIL = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2z"/><path d="M10 4l2 2"/></svg>';
+  const TRASH = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11"/><path d="M6 4.5V3h4v1.5"/><path d="M4 4.5l.7 8.5h6.6l.7-8.5"/><path d="M6.8 7v4M9.2 7v4"/></svg>';
 
   function renderReports(a) {
     const body = $('reports-body');
@@ -1652,15 +1731,22 @@
     }
   }
 
+  const BREAKS_SHOWN = 5; // rows shown until "Show all" is pressed
+  let breaksAll = false;
   function renderBreaks(a) {
-    const rows = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
-      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts))
-      .slice(-5).reverse();
+    const all = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
+      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts));
+    const rows = (breaksAll ? all : all.slice(-BREAKS_SHOWN)).reverse();
+    const more = $('btn-breaks-all');
+    more.hidden = all.length <= BREAKS_SHOWN;
+    more.textContent = breaksAll ? 'Show recent' : `Show all (${all.length})`;
+    more.setAttribute('aria-expanded', String(breaksAll));
     const body = $('breaks-body');
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty">No breaks or overhead yet</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="empty">No breaks or overhead yet</td></tr>';
       return;
     }
+    const ro = a.status === 'completed';
     body.innerHTML = rows.map((b) => {
       const open = b.end_ts === '' || b.end_ts == null;
       const reason = [cap(b.reason), b.note].filter(Boolean).join(': ');
@@ -1668,14 +1754,50 @@
       const k = b.during_report_index;
       const report = k > a.n_total ? `after #${k - 1}` : `#${k}`;
       const ovh = b.kind === 'overhead';
+      // A closed break can be removed; the open one ends with Resume, and overhead is not removable.
+      const removable = !ro && !ovh && !open;
       return `<tr>
         <td><span class="kind kind-${ovh ? 'overhead' : 'break'}">${ovh ? 'Overhead' : 'Break'}</span></td>
         <td>${report}</td>
         <td>${Number.isFinite(start) ? esc(clockWithDay(start)) : ''}</td>
         <td class="num"${open ? ` id="open-${ovh ? 'overhead' : 'break'}-dur"` : ''}>${open ? '' : hms(b.duration_s)}</td>
         <td>${open ? '<span class="muted">ongoing</span>' : (esc(reason) || '<span class="muted">—</span>')}</td>
+        <td class="act">${removable ? `<button type="button" class="icon-btn" data-break-remove="${b.break_index}" aria-label="Remove break ${b.break_index}" title="Remove break">${TRASH}</button>` : ''}</td>
       </tr>`;
     }).join('');
+  }
+
+  // ---- remove a break recorded in error (issue #26)
+  let removingBreak = null; // break_index the remove dialog is open for
+  function openRemoveBreak(idx) {
+    const a = view;
+    const b = a && a.status !== 'completed' && a.breaks.find((x) => x.break_index === idx);
+    if (!b || b.end_ts === '' || b.end_ts == null) return;
+    removingBreak = idx;
+    const start = Date.parse(b.start_ts);
+    const end = Date.parse(b.end_ts);
+    const from = Number.isFinite(start) ? clockWithDay(start) : '';
+    const to = Number.isFinite(end) ? clockWithDay(end) : '';
+    const k = b.during_report_index;
+    $('remove-break-text').innerHTML = `Break #${b.break_index} started at ${esc(from)} and lasted `
+      + `<strong>${hms(b.duration_s)}</strong>. How should this time count?`;
+    const opts = [['none', 'Not marking time',
+      `Take it out of the session, as if the session had ended at ${from} and started again at ${to}`]];
+    if (b.can_mark) opts.push(['report', `Marking time on report #${k}`, `Count it as active time on report #${k}`]);
+    $('remove-break-options').innerHTML = opts.map(([how, title, sub]) =>
+      `<button type="button" class="btn" data-remove-as="${how}">${esc(title)}<small>${esc(sub)}</small></button>`).join('');
+    $('dlg-remove-break').showModal();
+  }
+  function removeBreak(how) {
+    const idx = removingBreak;
+    removingBreak = null;
+    $('dlg-remove-break').close();
+    const b = view && view.breaks.find((x) => x.break_index === idx);
+    if (!b) return;
+    const k = b.during_report_index;
+    sendEvent('BREAK_REMOVED', { break_index: idx, count_as: how });
+    toast(how === 'report' ? `Removed break #${idx}. Its time counts on report #${k}.`
+      : `Removed break #${idx}. Its time is not counted.`);
   }
 
   function renderExportMenu(a) {
@@ -2404,9 +2526,11 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check],[data-break-remove],[data-remove-as]');
       if (!el) return;
       if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
+      if (el.dataset.breakRemove) return openRemoveBreak(Number(el.dataset.breakRemove));
+      if (el.dataset.removeAs) return removeBreak(el.dataset.removeAs);
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
       if (el.dataset.breakCheck) return resolveBreakCheck(el.dataset.breakCheck);
       if (el.hasAttribute('data-close')) return el.closest('dialog').close();
@@ -2450,10 +2574,15 @@
     gapDlg.addEventListener('cancel', (e) => e.preventDefault());
     gapDlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });
     gapDlg.addEventListener('close', () => { if (gapPending) gapDlg.showModal(); });
-    for (const id of ['dlg-complete', 'dlg-settings']) {
+    for (const id of ['dlg-complete', 'dlg-settings', 'dlg-remove-break']) {
       const d = $(id);
       d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
     }
+    $('dlg-remove-break').addEventListener('close', () => { removingBreak = null; });
+    $('btn-breaks-all').addEventListener('click', () => {
+      breaksAll = !breaksAll;
+      if (view) renderBreaks(view);
+    });
 
     // Session average tile: the trend popup
     const avgTile = $('s-avg-tile');

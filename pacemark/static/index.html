@@ -271,10 +271,13 @@
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>Breaks &amp; overhead</h2></div>
+      <div class="card-head">
+        <h2>Breaks &amp; overhead</h2>
+        <button type="button" class="btn btn-small" id="btn-breaks-all" aria-expanded="false" hidden>Show all</button>
+      </div>
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>Type</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th></tr></thead>
+          <thead><tr><th>Type</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th><th class="act"></th></tr></thead>
           <tbody id="breaks-body"></tbody>
         </table>
       </div>
@@ -315,6 +318,13 @@
   <h2>Unrecorded gap</h2>
   <p id="gap-text"></p>
   <div class="modal-options" id="gap-options"></div>
+</dialog>
+
+<dialog id="dlg-remove-break" class="modal">
+  <h2>Remove break</h2>
+  <p id="remove-break-text"></p>
+  <div class="modal-options" id="remove-break-options"></div>
+  <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button></div>
 </dialog>
 
 <dialog id="dlg-trend" class="modal trend-dlg" aria-labelledby="trend-title">
