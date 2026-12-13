@@ -9,6 +9,7 @@ from pacemark.engine import (
     REPORT_EXCLUDED, REPORT_FINISHED, REPORT_PICKED_UP, REPORT_SET_ASIDE, REPORT_UNDONE, SESSION_START,
     Assignment, EventError, checkpoint_summary, checkpoint_times, parse_checkpoints, summary_stats,
 )
+from pacemark.summary import generate
 from pacemark.timeutil import ms_to_iso
 
 from tests.helpers import T0, Log
@@ -211,6 +212,17 @@ class Data(unittest.TestCase):
         self.assertAlmostEqual(a["share_of_time"], 0.5)
         self.assertAlmostEqual(a["share_of_target"], 0.5)
         self.assertAlmostEqual(a["on_time_rate"], 0.5)  # 200 ≤ 300, 400 > 300
+
+    def test_summary_section_only_with_checkpoints(self):
+        log = Log()
+        log.add(SESSION_START).wait(600).add(REPORT_FINISHED)
+        md, html = generate(log.replay(), [])
+        self.assertNotIn("Checkpoints", md + html)
+        log = started()
+        log.wait(100).add(CHECKPOINT_REACHED).wait(600).add(REPORT_FINISHED)
+        md, html = generate(log.replay(), [])
+        self.assertIn("## Checkpoints", md)
+        self.assertIn("<h2>Checkpoints</h2>", html)
 
     def test_snapshot_carries_the_checkpoints(self):
         log = started()

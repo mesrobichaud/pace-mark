@@ -189,6 +189,10 @@ class StoreTests(unittest.TestCase):
         self.assertEqual([(r["checkpoint"], r["name"], r["active_s"], r["expected_s"], r["deviation_s"],
                            r["ended_by"]) for r in rows],
                          [("1", "Q1", "150", "120", "30", "next part"), ("2", "Q2", "350", "480", "-130", "finish")])
+        self.ev(aid, engine.ASSIGNMENT_COMPLETED, 501)
+        md = (self.dir / aid / f"{aid}_summary.md").read_text()
+        self.assertIn("## Checkpoints", md)
+        self.assertIn("| Q1 | 1 | 02:30 | 02:00 | +00:30 |", md)
         self.assertTrue(Store(self.dir).assignments[aid].checkpoints)  # replays from events.csv
 
 
