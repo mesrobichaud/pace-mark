@@ -233,6 +233,19 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
                   rows, "rrttrrll"))
     else:
         b.append(("p", "No breaks recorded."))
+    removed = st.get("removed_break_rows") or []
+    if removed:
+        rows = []
+        for r in removed:
+            s, e = _dt_pair(r["start_ts"], r["end_ts"])
+            counted = (f"active time on report #{r['during_report_index']}" if r["count_as"] == "report"
+                       else "not counted")
+            rows.append([_num(r["break_index"]), _num(r["session_id"]), s, e,
+                         _dur(r["duration_s"]) if r["duration_s"] != "" else DASH, counted])
+        b.append(("p", "Removed breaks are not in the figures above. A break removed without marking time "
+                       "is also left out of the session's wall time."))
+        b.append(("table", ["Removed break #", "Session", "Start", "End", "Duration", "Time counted as"],
+                  rows, "rrttrl"))
 
     # ---- 7. Overhead
     b.append(("h2", "Overhead"))
