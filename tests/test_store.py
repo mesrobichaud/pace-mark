@@ -89,13 +89,26 @@ class StoreTests(unittest.TestCase):
     def test_reports_csv_columns_and_values(self):
         aid = self.make()
         self.run_ac1(aid)
-        self.ev(aid, engine.REPORT_EXCLUDED, 2731, report_index=2, excluded=True)
         rows = read_csv(self.dir / aid / f"{aid}_reports.csv")
         self.assertEqual(list(rows[0].keys())[:4], ["assignment_id", "session_id", "report_index", "label"])
+        self.assertNotIn("excluded", rows[0])
         self.assertEqual([r["active_s"] for r in rows], ["840", "960", "930"])
         self.assertEqual([r["deviation_s"] for r in rows], ["-60", "60", "30"])
-        self.assertEqual(rows[1]["excluded"], "true")
         self.assertEqual(rows[0]["label"], "1")
+
+    def test_old_log_with_excluded_event_loads(self):
+        # REPORT_EXCLUDED is no longer sent, but old events logs contain it. It is ignored on replay.
+        aid = self.make()
+        self.run_ac1(aid)
+        self.ev(aid, engine.REPORT_EXCLUDED, 2731, report_index=2, excluded=True)
+        reloaded = Store(self.dir)
+        a = reloaded.assignments[aid]
+        self.assertEqual(a.graded, 3)
+        self.assertEqual(engine.deviation_stats(a.reports)["count"], 3)
+        idx = {r["assignment_id"]: r for r in read_csv(self.dir / "assignments.csv")}[aid]
+        self.assertNotIn("n_excluded", idx)
+        self.assertEqual(float(idx["mean_report_s"]), 910.0)
+        self.assertEqual(len(read_csv(self.dir / aid / f"{aid}_reports.csv")), 3)
 
     def test_breaks_csv_holds_breaks_and_overhead(self):
         aid = self.make()
@@ -170,6 +183,30 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(a.graded, 3)
         with self.assertRaises(EventError):
             other.import_events(text)  # already exists
+
+    def test_no_checkpoints_csv_without_checkpoints(self):
+        aid = self.make()
+        self.run_ac1(aid)
+        self.assertFalse((self.dir / aid / f"{aid}_checkpoints.csv").exists())
+        payload = json.loads(read_csv(self.dir / aid / f"{aid}_events.csv")[0]["payload"])
+        self.assertNotIn("checkpoints", payload)
+
+    def test_checkpoints_csv(self):
+        a = self.store.create_assignment("Lab 4", "", 5, 600, ts_ms=int(T0 * MS),
+                                         checkpoints=[{"name": "Q1", "target_s": 120}, {"name": "Q2"}])
+        aid = a.id
+        self.ev(aid, engine.SESSION_START, 0)
+        self.ev(aid, engine.CHECKPOINT_REACHED, 150, report_index=1, checkpoint=1)
+        self.ev(aid, engine.REPORT_FINISHED, 500)
+        rows = read_csv(self.dir / aid / f"{aid}_checkpoints.csv")
+        self.assertEqual([(r["checkpoint"], r["name"], r["active_s"], r["expected_s"], r["deviation_s"],
+                           r["ended_by"]) for r in rows],
+                         [("1", "Q1", "150", "120", "30", "next part"), ("2", "Q2", "350", "480", "-130", "finish")])
+        self.ev(aid, engine.ASSIGNMENT_COMPLETED, 501)
+        md = (self.dir / aid / f"{aid}_summary.md").read_text()
+        self.assertIn("## Checkpoints", md)
+        self.assertIn("| Q1 | 1 | 02:30 | 02:00 | +00:30 |", md)
+        self.assertTrue(Store(self.dir).assignments[aid].checkpoints)  # replays from events.csv
 
 
 class ServerTests(unittest.TestCase):

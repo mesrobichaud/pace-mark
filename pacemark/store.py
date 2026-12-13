@@ -9,6 +9,8 @@ Layout under the data directory:
         <assignment_id>_events.csv  canonical append-only event log
         <assignment_id>_reports.csv derived, rewritten after every event
         <assignment_id>_breaks.csv  derived, rewritten after every event (breaks and overhead)
+        <assignment_id>_checkpoints.csv  derived, one row per checkpoint of each finished report;
+                                    only for assignments with checkpoints
         <assignment_id>_summary.md  generated on completion or on request
         <assignment_id>_summary.html
 """
@@ -30,11 +32,13 @@ from .timeutil import iso_to_s, local_date, ms_to_iso, now_ms, s_to_iso
 
 EVENT_COLUMNS = ["event_id", "assignment_id", "session_id", "timestamp", "event_type", "payload"]
 REPORT_COLUMNS = ["assignment_id", "session_id", "report_index", "label", "start_ts", "finish_ts",
-                  "active_s", "break_s_within", "target_s", "deviation_s", "deviation_pct", "excluded"]
+                  "active_s", "break_s_within", "target_s", "deviation_s", "deviation_pct"]
 BREAK_COLUMNS = ["assignment_id", "session_id", "break_index", "kind", "start_ts", "end_ts", "duration_s",
                  "during_report_index", "reason", "note"]
+CHECKPOINT_COLUMNS = ["assignment_id", "report_index", "label", "checkpoint", "name", "active_s", "expected_s",
+                      "deviation_s", "reached_at_s", "expected_at_s", "ended_by"]
 ASSIGNMENT_COLUMNS = ["assignment_id", "name", "course", "created_ts", "completed_ts", "n_total",
-                      "n_graded", "n_excluded", "target_s", "sessions", "wall_s", "active_s", "break_s",
+                      "n_graded", "target_s", "sessions", "wall_s", "active_s", "break_s",
                       "overhead_s", "mean_report_s", "mean_deviation_s", "mean_deviation_pct", "mad_s", "on_target_rate"]
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -113,18 +117,23 @@ def parse_events_csv(text: str) -> List[Dict[str, Any]]:
     return events
 
 
+def has_checkpoints(a: Assignment) -> bool:
+    """The assignment has checkpoints now, or had them for a finished report."""
+    return bool(a.checkpoints) or any(r.plan for r in a.reports)
+
+
 def assignment_row(a: Assignment) -> Dict[str, Any]:
     d = deviation_stats(a.reports)
-    inc = [r.active_s for r in a.reports if not r.excluded]
+    times = [r.active_s for r in a.reports]
     return {
         "assignment_id": a.id, "name": a.name, "course": a.course,
         "created_ts": s_to_iso(a.created_ts), "completed_ts": s_to_iso(a.completed_ts),
-        "n_total": a.n_total, "n_graded": a.graded, "n_excluded": a.excluded_count,
+        "n_total": a.n_total, "n_graded": a.graded,
         "target_s": a.target_s, "sessions": len(a.sessions),
         "wall_s": iround(a.wall_total(a.last_ts)), "active_s": iround(a.active_total(a.last_ts or 0)),
         "break_s": iround(a.break_total(a.last_ts)),
         "overhead_s": iround(a.overhead_total(a.last_ts)),
-        "mean_report_s": round(sum(inc) / len(inc), 2) if inc else None,
+        "mean_report_s": round(sum(times) / len(times), 2) if times else None,
         "mean_deviation_s": None if d["mean_dev_s"] is None else round(d["mean_dev_s"], 2),
         "mean_deviation_pct": None if d["mean_dev_pct"] is None else round(d["mean_dev_pct"], 2),
         "mad_s": None if d["mad_s"] is None else round(d["mad_s"], 2),
@@ -222,13 +231,15 @@ class Store:
         return aid
 
     def create_assignment(self, name: str, course: str, n_total: int, target_s: int,
-                          ts_ms: Optional[int] = None) -> Assignment:
+                          ts_ms: Optional[int] = None, checkpoints: Optional[List[Any]] = None) -> Assignment:
         with self.lock:
             ts_ms = ts_ms or now_ms()
             aid = self._new_id(name, ts_ms / 1000)
+            payload: Dict[str, Any] = {"name": name, "course": course, "n_total": n_total, "target_s": target_s}
+            if checkpoints:
+                payload["checkpoints"] = checkpoints
             ev = {"event_id": 1, "assignment_id": aid, "session_id": 0, "timestamp": ms_to_iso(ts_ms),
-                  "event_type": engine.ASSIGNMENT_CREATED,
-                  "payload": {"name": name, "course": course, "n_total": n_total, "target_s": target_s}}
+                  "event_type": engine.ASSIGNMENT_CREATED, "payload": payload}
             a = Assignment.replay([ev])  # validates
             self.folder(aid).mkdir(parents=True, exist_ok=False)
             self._append_event_row(aid, ev, header=True)
@@ -296,6 +307,9 @@ class Store:
         _atomic_write(self.path(a.id, "reports"), _csv_text(REPORT_COLUMNS, [r.to_dict() for r in a.reports]))
         segments = sorted(a.breaks + a.overhead, key=lambda b: b.start_ts)
         _atomic_write(self.path(a.id, "breaks"), _csv_text(BREAK_COLUMNS, [b.to_dict(a.id) for b in segments]))
+        if has_checkpoints(a):
+            rows = [row for r in a.reports for row in r.checkpoint_rows()]
+            _atomic_write(self.path(a.id, "checkpoints"), _csv_text(CHECKPOINT_COLUMNS, rows))
         _atomic_write(self.index_path, _csv_text(ASSIGNMENT_COLUMNS, self.index_rows()))
 
     def write_summary(self, aid: str) -> Tuple[Path, Path]:

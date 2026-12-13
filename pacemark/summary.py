@@ -124,7 +124,6 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
     b.append(("kv", [
         ("Total reports (N)", _num(st["n_total"])),
         ("Graded", _num(st["graded"])),
-        ("Excluded", _num(st["excluded"])),
         ("Remaining", _num(st["remaining"])),
         ("Target per report (T)", _dur(st["target_s"])),
     ]))
@@ -170,7 +169,7 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
 
     # ---- 4. Report durations
     b.append(("h2", "Report duration statistics"))
-    b.append(("p", f"Over {d['count']} non-excluded report(s)."))
+    b.append(("p", f"Over {d['count']} report(s)."))
     b.append(("kv", [
         ("Count", _num(d["count"])),
         ("Mean", _dur(d["mean"])),
@@ -201,12 +200,27 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
                   [[f"Session {s['session_id']} ({s['date']})", _dur(s["mean_report_s"])]
                    for s in st["sessions"]], "lr"))
 
+    # ---- 4b. Checkpoints, only for assignments timed with them
+    cp = st["checkpoints"]
+    if cp["rows"]:
+        n = cp["reports"]
+        b.append(("h2", "Checkpoints"))
+        b.append(("p", f"Mean time in each checkpoint over {n} report{'s' if n != 1 else ''}, "
+                       "against its expected time (its share of the target). A part not reached before Finish "
+                       "counts as 00:00. Reached on time: the share of reports that reached the end of the part "
+                       "by its expected time."))
+        b.append(("table", ["Checkpoint", "Reports", "Mean time", "Expected", "Difference", "Share of report time",
+                            "Share of target", "Reached on time"],
+                  [[r["name"], _num(r["count"]), _dur(r["mean_s"]), _dur(r["expected_s"]), _sdur(r["diff_s"]),
+                    _rate(r["share_of_time"]), _rate(r["share_of_target"]), _rate(r["on_time_rate"])]
+                   for r in cp["rows"]], "lrrrrrrr"))
+
     # ---- 5. Deviation
     b.append(("h2", "Deviation statistics"))
     has_hist = bool(hv["count"])
     hcol = (lambda v: v) if has_hist else (lambda v: DASH)
     b.append(("table", ["Statistic", "This assignment", "Historical"], [
-        ["Reports (non-excluded)", _num(dv["count"]), hcol(_num(hv["count"]))],
+        ["Reports", _num(dv["count"]), hcol(_num(hv["count"]))],
         ["Mean signed deviation", _sdur(dv["mean_dev_s"]), hcol(_sdur(hv["mean_dev_s"]))],
         ["Mean absolute deviation", _dur(dv["mad_s"]), hcol(_dur(hv["mad_s"]))],
         ["Mean relative deviation", _pct(dv["mean_dev_pct"], True), hcol(_pct(hv["mean_dev_pct"], True))],
@@ -219,7 +233,7 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
         b.append(("kv", [
             ("Difference in mean relative deviation (this − historical)", diff_s),
             ("Historical basis", f"{na} completed assignment{'s' if na != 1 else ''}, "
-                                 f"{hv['count']} non-excluded report{'s' if hv['count'] != 1 else ''}"),
+                                 f"{hv['count']} report{'s' if hv['count'] != 1 else ''}"),
         ]))
     else:
         b.append(("p", "No historical data: no other completed assignments to compare with."))
@@ -244,6 +258,23 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
                   rows, "rrttrrll"))
     else:
         b.append(("p", "No breaks recorded."))
+    removed = st.get("removed_break_rows") or []
+    if removed:
+        rows = []
+        for r in removed:
+            s, e = _dt_pair(r["start_ts"], r["end_ts"])
+            if r["count_as"] == "report":
+                counted = f"active time on report #{r['during_report_index']}"
+            elif r["duration_s"] == 0:  # an open break, removed by ending the session when it started
+                counted = "not counted; the session ended when the break started"
+            else:
+                counted = "not counted"
+            rows.append([_num(r["break_index"]), _num(r["session_id"]), s, e,
+                         _dur(r["duration_s"]) if r["duration_s"] != "" else DASH, counted])
+        b.append(("p", "Removed breaks are not in the figures above. A break removed without marking time "
+                       "is also left out of the session's wall time."))
+        b.append(("table", ["Removed break #", "Session", "Start", "End", "Duration", "Time counted as"],
+                  rows, "rrttrl"))
 
     # ---- 7. Overhead
     b.append(("h2", "Overhead"))
@@ -298,9 +329,9 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
             s, e = _dt_pair(r["start_ts"], r["finish_ts"])
             rows.append([_num(r["report_index"]), r["label"], _num(r["session_id"]), s, e,
                          _dur(r["active_s"]), _dur(r["target_s"]), _sdur(r["deviation_s"]),
-                         _pct(r["deviation_pct"], True), "yes" if r["excluded"] else ""])
+                         _pct(r["deviation_pct"], True)])
         b.append(("table", ["#", "Label", "Session", "Start", "Finish", "Active", "Target",
-                            "Deviation", "Deviation %", "Excluded"], rows, "rlrttrrrrl"))
+                            "Deviation", "Deviation %"], rows, "rlrttrrrr"))
     else:
         b.append(("p", "No reports finished yet."))
     return b
@@ -396,7 +427,6 @@ td.muted { color: var(--ink-3); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; }
 .sw.bar { background: var(--blue); }
-.sw.hatch { background: repeating-linear-gradient(45deg, #ecebe8 0 2px, #a3a19b 2px 4px); }
 .sw.line { width: 18px; height: 0; border-top: 2px dashed var(--ink); border-radius: 0; }
 .sw.ahead { background: rgba(42,120,214,.22); }
 .sw.behind { background: rgba(227,73,72,.22); }
@@ -446,7 +476,7 @@ def _tiles(st: Dict[str, Any]) -> str:
         ("Final balance", ("+" if bal >= 0 else MINUS) + fmt_hms(abs(bal)), "ahead" if bal >= 0 else "behind"),
         ("Active time", _dur(st["active_s"]), "budget " + _dur(st["budget_s"])),
         ("Mean report time", _dur(d["mean"]), "target " + _dur(st["target_s"])),
-        ("On-target rate", _rate(dv["on_target_rate"]), f"{dv['count']} non-excluded reports"),
+        ("On-target rate", _rate(dv["on_target_rate"]), f"{dv['count']} reports"),
     ]
     return '<div class="tiles">' + "".join(
         f'<div class="tile"><div class="k">{_e(k)}</div><div class="v">{_e(v)}</div>'
@@ -579,23 +609,15 @@ def _chart_durations(st: Dict[str, Any]) -> str:
     gap = min(2.0, band * 0.25)
     bw = band - gap
     ticks = [(v, fmt_hms(v)) for v in range(0, int(top) + 1, step)]
-    out = [_svg_open("Bar chart of active time per report with the target line"),
-           '<defs><pattern id="hatch" patternUnits="userSpaceOnUse" width="5" height="5" '
-           'patternTransform="rotate(45)"><rect width="5" height="5" fill="#ecebe8"/>'
-           '<line x1="0" y1="0" x2="0" y2="5" stroke="#a3a19b" stroke-width="2"/></pattern></defs>',
-           _hgrid(ticks, y)]
+    out = [_svg_open("Bar chart of active time per report with the target line"), _hgrid(ticks, y)]
     for i, r in enumerate(rows):
         x = ML + i * band + gap / 2
         yt = y(r["active_s"])
-        excl = bool(r["excluded"])
-        fill = 'url(#hatch)' if excl else BLUE
-        stroke = ' stroke="#8d8b85" stroke-width="0.75"' if excl else ""
         tip = (f"#{r['report_index']} {r['label']}: {fmt_hms(r['active_s'])} "
-               f"(target {fmt_hms(r['target_s'])}, {fmt_hms(r['deviation_s'], signed=True)})"
-               + (" — excluded" if excl else ""))
+               f"(target {fmt_hms(r['target_s'])}, {fmt_hms(r['deviation_s'], signed=True)})")
         out.append(f'<g><title>{_e(tip)}</title>'
                    f'<rect x="{_f(ML + i * band)}" y="{MT}" width="{_f(band)}" height="{PH}" fill="transparent"/>'
-                   f'<path d="{_bar_path(x, yt, bw, base)}" fill="{fill}"{stroke}/></g>')
+                   f'<path d="{_bar_path(x, yt, bw, base)}" fill="{BLUE}"/></g>')
     # target step line (each report's own target)
     d = f"M{_f(ML)},{_f(y(rows[0]['target_s']))}"
     for i, r in enumerate(rows):
@@ -607,15 +629,13 @@ def _chart_durations(st: Dict[str, Any]) -> str:
     out.append(f'<line x1="{ML}" x2="{ML + PW}" y1="{base}" y2="{base}" stroke="{INK2}" stroke-width="1"/>')
     out.append(_x_index_labels(n, lambda i: ML + (i - 0.5) * band))
     out.append("</svg>")
-    any_excl = any(r["excluded"] for r in rows)
     tseq: List[int] = []
     for r in rows:
         if not tseq or tseq[-1] != r["target_s"]:
             tseq.append(r["target_s"])
     tlab = "Target " + " → ".join(fmt_hms(t) for t in tseq)
     legend = ('<div class="legend"><span><i class="sw bar"></i>Active time</span>'
-              f'<span><i class="sw line"></i>{_e(tlab)}</span>'
-              + ('<span><i class="sw hatch"></i>Excluded</span>' if any_excl else "") + "</div>")
+              f'<span><i class="sw line"></i>{_e(tlab)}</span></div>')
     cap = "Hover a bar for its values; all values are listed in the appendix."
     return (f'<div class="chart"><h3>{_e(title)}</h3>{legend}{"".join(out)}'
             f'<p class="cap">{_e(cap)}</p></div>')
@@ -680,16 +700,16 @@ def _chart_balance(st: Dict[str, Any]) -> str:
     legend = ('<div class="legend"><span><i class="sw ahead"></i>Ahead (time saved)</span>'
               '<span><i class="sw behind"></i>Behind (time lost)</span>'
               f'<span>Final: <strong>{_e(_balance(cum[-1]))}</strong></span></div>')
-    cap = "Running sum of (target − active) over finished reports, including excluded ones."
+    cap = "Running sum of (target − active) over finished reports."
     return (f'<div class="chart"><h3>{_e(title)}</h3>{legend}{"".join(out)}'
             f'<p class="cap">{_e(cap)}</p></div>')
 
 
 def _chart_histogram(st: Dict[str, Any]) -> str:
     title = "Distribution of report durations"
-    rows = [r for r in st["report_rows"] if not r["excluded"]]
+    rows = st["report_rows"]
     if not rows:
-        return _no_data(title, "No non-excluded reports to plot.")
+        return _no_data(title, "No reports to plot.")
     vals = [float(r["active_s"]) for r in rows]
     targets = sorted({int(r["target_s"]) for r in rows})
     lo, hi = min(vals + targets), max(vals + targets)
@@ -751,5 +771,5 @@ def _chart_histogram(st: Dict[str, Any]) -> str:
     out.append(f'<text transform="translate(14 {MT + PH / 2}) rotate(-90)" text-anchor="middle" '
                f'fill="{INK2}">Reports</text>')
     out.append("</svg>")
-    cap = f"{len(vals)} non-excluded report{'s' if len(vals) != 1 else ''}; bins include their lower edge."
+    cap = f"{len(vals)} report{'s' if len(vals) != 1 else ''}; bins include their lower edge."
     return f'<div class="chart"><h3>{_e(title)}</h3>{"".join(out)}<p class="cap">{_e(cap)}</p></div>'

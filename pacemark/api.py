@@ -8,9 +8,11 @@ All POST bodies are JSON. Every successful call returns the full state unless no
   GET  /api/state                         -> state
   GET  /api/assignment?assignment_id=ID   -> {"snapshot": ...} for any assignment (read-only view)
   GET  /api/file?assignment_id=ID&table=T[&download=1]
-           T in events|reports|breaks (including overhead)|summary_md|summary_html ; or table=assignments (no id)
+           T in events|reports|breaks (including overhead)|checkpoints|summary_md|summary_html ;
+           or table=assignments (no id)
   GET  /api/idle                          -> {"supported": bool, "idle_s": seconds since the last input | null}
-  POST /api/assignments {name, course, n_total, target_s, ts_ms}
+  POST /api/assignments {name, course, n_total, target_s, ts_ms, checkpoints?}
+           checkpoints: [{name, target_s or null}, ...], optional
   POST /api/activate    {assignment_id | null}
   POST /api/event       {assignment_id, event_type, payload, ts_ms, uid}
   POST /api/settings    {key: value, ...}
@@ -30,9 +32,9 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__
 from .engine import EventError
-from .store import Store
+from .store import Store, has_checkpoints
 
-TABLES = ("events", "reports", "breaks", "summary_md", "summary_html")
+TABLES = ("events", "reports", "breaks", "checkpoints", "summary_md", "summary_html")
 
 
 class ApiError(Exception):
@@ -59,7 +61,9 @@ def build_state(store: Store) -> Dict[str, Any]:
         active = store.assignments.get(aid) if aid else None
         rows = store.index_rows()
         for row in rows:
-            row["status"] = store.assignments[row["assignment_id"]].status
+            a = store.assignments[row["assignment_id"]]
+            row["status"] = a.status
+            row["has_checkpoints"] = has_checkpoints(a)
         return {
             "version": __version__,
             "server_time_ms": now * 1000,
@@ -136,7 +140,7 @@ def _post(store: Store, path: str, body: Dict[str, Any], reveal: Optional[Callab
             raise ApiError(400, "Name is required")
         _require_switchable(store, None)
         store.create_assignment(name, str(body.get("course", "") or ""), int(body.get("n_total", 0)),
-                                int(body.get("target_s", 900)), body.get("ts_ms"))
+                                int(body.get("target_s", 900)), body.get("ts_ms"), body.get("checkpoints"))
     elif path == "/api/activate":
         aid = body.get("assignment_id")
         if aid is not None and aid not in store.assignments:

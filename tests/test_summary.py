@@ -39,7 +39,7 @@ def created(aid: str = "a1", n: int = 6, target: int = 900, name: str = "ENG 123
 
 
 def normal_assignment() -> Assignment:
-    """Two sessions, two breaks, a target change and an N change, one excluded report."""
+    """Two sessions, two breaks, a target change and an N change, and an old REPORT_EXCLUDED event (ignored)."""
     e = created(n=6, target=900)
     e.add(engine.SESSION_START, 60)
     e.add(engine.REPORT_FINISHED, 840, label="S1001")                      # 14:00
@@ -200,14 +200,15 @@ class TestNormalAssignment(SummaryTestBase):
         self.assertIn("interruption", self.md)
         for r in self.st["report_rows"]:
             self.assertIn(r["label"], self.md)
-        self.assertIn("| yes |", self.md)  # excluded report 5
+        self.assertNotIn("xclude", self.md)  # the exclude feature was removed
+        self.assertNotIn("xclude", self.html)
 
     def test_no_history(self) -> None:
         self.assertIn("No historical data", self.md)
 
     def test_charts(self) -> None:
         self.assertEqual(self.html.count("<svg"), 3)
-        self.assertIn("url(#hatch)", self.html)        # excluded bar is hatched
+        self.assertNotIn("hatch", self.html)
         self.assertIn("Target 15:00 → 20:00", self.html)
         self.assertIn("Target 15:00", self.html)      # histogram marks both targets
         self.assertIn("@media print", self.html)
@@ -257,7 +258,7 @@ class TestHistory(SummaryTestBase):
         st = engine.summary_stats(a, hist)
         md, _ = self.check_doc(a, hist)
         self.assertNotIn("No historical data", md)
-        self.assertIn("1 completed assignment, 3 non-excluded reports", md)
+        self.assertIn("1 completed assignment, 3 reports", md)
         diff = summary._pct(st["diff_mean_dev_pct_vs_hist"], True).replace(" %", " pp")
         self.assertIn(diff, md)
         self.assertIn(summary._pct(st["historical_deviation"]["mean_dev_pct"], True), md)
@@ -296,16 +297,15 @@ class TestEdgeCases(SummaryTestBase):
         self.assertIn("−00:30 behind", md)
         self.assertIn("not enough reports", md)
 
-    def test_all_excluded(self) -> None:
+    def test_old_excluded_events_ignored(self) -> None:
         e = created(n=2).add(engine.SESSION_START, 10)
         e.add(engine.REPORT_FINISHED, 700).add(engine.REPORT_FINISHED, 900)
         e.add(engine.REPORT_EXCLUDED, 1, report_index=1, excluded=True)
         e.add(engine.REPORT_EXCLUDED, 1, report_index=2, excluded=True)
         e.add(engine.ASSIGNMENT_COMPLETED, 5)
         md, doc = self.check_doc(e.assignment())
-        self.assertIn("Over 0 non-excluded report(s).", md)
-        self.assertIn("No non-excluded reports to plot.", doc)
-        self.assertEqual(doc.count("<svg"), 2)
+        self.assertIn("Over 2 report(s).", md)
+        self.assertEqual(doc.count("<svg"), 3)
 
     def test_zero_duration_reports(self) -> None:
         e = created(n=2).add(engine.SESSION_START, 10)

@@ -132,6 +132,54 @@
     `/api/file?assignment_id=${encodeURIComponent(id)}&table=${table}${download ? '&download=1' : ''}`;
   const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '');
 
+  // ------------------------------------------------------------------ checkpoints: parts of a report (#22), as in the engine
+  const MAX_CHECKPOINTS = 20;
+  /** Expected seconds per checkpoint: its own time, or an even share of what the given times leave of the target. */
+  function cpTimes(plan, T) {
+    if (!plan || !plan.length) return [];
+    let given = 0;
+    let blank = 0;
+    for (const cp of plan) {
+      if (cp.target_s == null) blank += 1;
+      else given += cp.target_s;
+    }
+    const share = blank ? Math.max(0, T - given) / blank : 0;
+    return plan.map((cp) => (cp.target_s == null ? share : cp.target_s));
+  }
+  /** Where each checkpoint should end on the report's clock: running sums of cpTimes. */
+  function cpEnds(plan, T) {
+    let s = 0;
+    return cpTimes(plan, T).map((x) => (s += x));
+  }
+  const hasParts = (c) => !!c && (c.plan || []).length >= 2;
+  // As the store's has_checkpoints: it then writes the checkpoints CSV.
+  const hasCheckpointData = (a) => (a.checkpoints || []).length > 0 || a.reports.some((r) => (r.plan || []).length > 0);
+  const copyPlan = (plan) => (plan || []).map((cp) => (typeof cp === 'string' ? { name: cp, target_s: null }
+    : { name: cp.name, target_s: cp.target_s == null ? null : cp.target_s }));
+  /** "1:20 ahead", "0:40 behind" or "on time", for a checkpoint reached `d` seconds after its expected end. */
+  function aheadText(d) {
+    const r = Math.round(d);
+    return r < 0 ? `${hms(-r)} ahead` : r > 0 ? `${hms(r)} behind` : 'on time';
+  }
+  /** Read the checkpoints field: one part per line, "name" or "name mm:ss". Returns { list } or { error }. */
+  function parseCheckpoints(text, T) {
+    const list = [];
+    for (const raw of String(text || '').split('\n')) {
+      const line = raw.trim();
+      if (!line) continue;
+      const m = line.match(/^(.*\S)\s+(\d{1,4}(?::\d{1,2}){1,2})$/);
+      const t = m ? parseDuration(m[2]) : NaN;
+      list.push(Number.isFinite(t) ? { name: m[1].slice(0, 60).trim(), target_s: t }
+        : { name: line.slice(0, 60).trim(), target_s: null });
+    }
+    if (list.length === 1) return { error: 'Give at least two checkpoints, or none.' };
+    if (list.length > MAX_CHECKPOINTS) return { error: `At most ${MAX_CHECKPOINTS} checkpoints.` };
+    const given = list.reduce((s, cp) => s + (cp.target_s || 0), 0);
+    if (T > 0 && given > T) return { error: `Checkpoint times add up to ${hms(given)}, more than the target ${hms(T)}.` };
+    return { list };
+  }
+  const checkpointsText = (plan) => (plan || []).map((cp) => (cp.target_s == null ? cp.name : `${cp.name} ${hms(cp.target_s)}`)).join('\n');
+
   // ------------------------------------------------------------------ clock, corrected for server skew
   let offset = 0; // server clock minus local clock, ms
   const now = () => Date.now() + offset;
@@ -150,6 +198,7 @@
   let lastTick = Date.now();
   let lastBeat = 0;
   let lastFinishAt = 0;
+  let lastPartAt = 0;
   let editingIdx = null;
   let cue = { key: null, armed: false };
 
@@ -164,7 +213,10 @@
   function liveOf(a, t) {
     const c = a.current;
     const tcur = c.active_s_at_mark + (c.mark_ms != null ? Math.max(0, (t - c.mark_ms) / 1000) : 0);
-    const wall = a.closed.wall_s + (a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : 0);
+    // The open session's wall time leaves out breaks removed without marking time.
+    const openWall = a.open_session
+      ? Math.max(0, (t - a.open_session.start_ms) / 1000 - (a.open_session.removed_s || 0)) : 0;
+    const wall = a.closed.wall_s + openWall;
     const breakCur = a.open_break ? Math.max(0, (t - a.open_break.start_ms) / 1000) : 0;
     const brk = a.closed.break_s + breakCur;
     const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
@@ -177,7 +229,7 @@
     const balance = a.balance_completed_s + (a.balance_aside_s || 0) - (a.in_progress ? over : 0);
     const remaining = Math.max(0, a.remaining);
     const projLeft = Math.max(0, remaining * a.pace_s - asideActive - (a.in_progress ? tcur : 0));
-    const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
+    const sessWall = a.open_session ? openWall : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
     const sessOverhead = a.stats.session_overhead_s + ohCur;
     return {
@@ -192,10 +244,25 @@
     a.open_count = a.n_total - a.graded - (a.aside || []).length;
   }
   const UNTOUCHED_S = 10; // as in the engine: a new report this short, with no label or breaks, is dropped on pick up
-  const newCurrent = (index, t, merge) => ({
+  const newCurrent = (index, t, merge, plan) => ({
     index, label: '', started: true, active_s_at_mark: 0, mark_ms: t,
     origin: 'new', picked_active_s: 0, merge_on_undo: merge, untouched_ok: true,
+    plan: copyPlan(plan), splits: [], split_ts_ms: [],
   });
+  // The report undo reopens: the most recently finished one, removed or not (as the engine's _last_finished).
+  function lastFinished(a) {
+    const fin = (r) => Date.parse(r.finish_ts);
+    const last = a.reports[a.reports.length - 1];
+    const gone = (a.discarded || []).reduce((m, r) => (!m || fin(r) > fin(m) ? r : m), null);
+    return gone && (!last || fin(gone) > fin(last)) ? gone : last || null;
+  }
+  /** The current report reached a checkpoint at or after the last finish, so undo takes the checkpoint back first. */
+  function lastIsCheckpoint(a) {
+    const ts = a.current.split_ts_ms || [];
+    if (!ts.length) return false;
+    const fin = lastFinished(a);
+    return !fin || Math.round(ts[ts.length - 1]) >= Date.parse(fin.finish_ts);
+  }
   // As the engine's _next_index: removed ("error") reports don't use up a number.
   function nextIndex(a) {
     const used = a.reports.map((r) => r.report_index);
@@ -213,14 +280,14 @@
     a.graded -= 1;
     a.closed.active_finished_s -= r.active_s;
     a.balance_completed_s -= r.target_s - r.active_s;
-    if (r.excluded) a.excluded -= 1;
     moveBreakTime(a, r, 1);
     recomputeRemaining(a);
   }
   // Set-aside list bookkeeping, mirroring the engine's _park and _pick.
   function parkCurrent(a, active) {
     const c = a.current;
-    a.aside.push({ index: c.index, label: c.label || '', active_s: active, break_s_within: 0 });
+    a.aside.push({ index: c.index, label: c.label || '', active_s: active, break_s_within: 0,
+      plan: c.plan || [], splits: c.splits || [], split_ts_ms: c.split_ts_ms || [] });
     a.aside.sort((x, y) => x.index - y.index);
     a.closed.aside_active_s = (a.closed.aside_active_s || 0) + active;
     a.balance_aside_s = (a.balance_aside_s || 0) - Math.max(0, active - a.target_s);
@@ -232,6 +299,7 @@
     a.current = {
       index: entry.index, label: entry.label, started: true, active_s_at_mark: entry.active_s, mark_ms: t,
       origin, picked_active_s: entry.active_s, merge_on_undo: false, untouched_ok: true,
+      plan: entry.plan || [], splits: entry.splits || [], split_ts_ms: entry.split_ts_ms || [],
     };
   }
 
@@ -271,13 +339,19 @@
       }
       a.open_overhead = null;
     };
-    const endSession = () => {
+    const endSession = (end) => {
       if (a.status === 'running') a.current.active_s_at_mark = tcurAt();
       if (a.status === 'break') closeBreak();
       if (a.status === 'overhead') closeOverhead();
-      const w = Math.max(0, (t - a.open_session.start_ms) / 1000);
+      const at = end == null ? t : end;
+      const w = Math.max(0, (at - a.open_session.start_ms) / 1000 - (a.open_session.removed_s || 0));
       a.closed.wall_s += w;
       a.stats.session_wall_closed_s = w;
+      const row = a.sessions.find((s) => s.id === a.open_session.id);
+      if (row) {
+        row.end_ts = isoLocal(at);
+        row.wall_s = iround(w);
+      }
       a.open_session = null;
       a.current.mark_ms = null;
       a.status = 'idle';
@@ -307,11 +381,63 @@
         a.current.mark_ms = null;
         a.status = 'break';
         a.current.untouched_ok = false;
-        const idx = a.breaks.length + 1;
+        const idx = a.breaks.length + (a.removed_breaks || []).length + 1; // a removed break keeps its number
         a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.break_count += 1;
         a.breaks.push({ break_index: idx, session_id: a.open_session ? a.open_session.id : 0, start_ts: isoLocal(t),
-          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break' });
+          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break',
+          can_mark: !!a.in_progress });
+        break;
+      }
+      case 'BREAK_REMOVED': {
+        // As the engine's _break_removed. "none" takes the time out of the session's wall time;
+        // "report" counts it as active time on the report the break interrupted.
+        const i = a.breaks.findIndex((x) => x.break_index === p.break_index);
+        if (i < 0) return;
+        const row = a.breaks[i];
+        if (row.end_ts === '' || row.end_ts == null) {
+          // The open break: end the session when it started. The break has no length, so nothing to close.
+          if (p.count_as !== 'none' || a.status !== 'break' || !a.open_break || !a.open_session) return;
+          const start = a.open_break.start_ms;
+          a.open_break = null;
+          a.status = 'idle';
+          endSession(start);
+        } else {
+          const d = Number(row.duration_s) || 0;
+          const sameSession = a.stats && row.session_id === a.stats.session_id;
+          if (p.count_as === 'none') {
+            if (a.open_session && a.open_session.id === row.session_id) {
+              a.open_session.removed_s = (a.open_session.removed_s || 0) + d;
+            } else {
+              const s = a.sessions.find((x) => x.id === row.session_id);
+              if (s && s.wall_s != null) s.wall_s -= d;
+              a.closed.wall_s -= d;
+              if (sameSession) a.stats.session_wall_closed_s -= d;
+            }
+          } else if (p.count_as === 'report' && row.can_mark) {
+            const k = row.during_report_index;
+            const entry = a.aside.find((x) => x.index === k);
+            const r = a.reports.find((x) => x.report_index === k);
+            if (a.current.index === k && a.in_progress) {
+              a.current.active_s_at_mark += d;
+            } else if (entry) {
+              a.balance_aside_s += Math.max(0, entry.active_s - a.target_s) - Math.max(0, entry.active_s + d - a.target_s);
+              entry.active_s += d;
+              a.closed.aside_active_s += d;
+            } else if (r) {
+              r.active_s += d;
+              r.deviation_s = r.active_s - r.target_s;
+              r.deviation_pct = Math.round((10000 * r.deviation_s) / r.target_s) / 100;
+              a.closed.active_finished_s += d;
+              a.balance_completed_s -= d;
+            } else return;
+          } else return;
+          a.closed.break_s -= d;
+          if (sameSession) a.stats.session_break_s -= d;
+        }
+        a.breaks.splice(i, 1);
+        a.closed.break_count -= 1;
+        (a.removed_breaks = a.removed_breaks || []).push(Object.assign({}, row, { count_as: p.count_as }));
         break;
       }
       case 'OVERHEAD_START': {
@@ -348,34 +474,34 @@
           assignment_id: a.id, session_id: a.open_session ? a.open_session.id : 0, report_index: c.index,
           label: label || String(c.index), start_ts: '', finish_ts: isoLocal(t), active_s: act, break_s_within: 0,
           target_s: a.target_s, deviation_s: act - a.target_s,
-          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100, excluded: false,
+          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100,
+          plan: c.plan || [], splits: c.splits || [], split_ts_ms: c.split_ts_ms || [],
         });
         a.graded += 1;
         a.closed.active_finished_s += act;
         a.balance_completed_s += a.target_s - act;
         if (isErrorLabel(label)) discardReport(a, a.reports[a.reports.length - 1]);
-        if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true);
+        if (a.n_total - a.graded - a.aside.length >= 1) a.current = newCurrent(nextIndex(a), t, true, a.checkpoints);
         else if (a.aside.length) pickAside(a, a.aside[0], t, 'auto'); // no new report left
-        else a.current = newCurrent(c.index + 1, t, true);
+        else a.current = newCurrent(c.index + 1, t, true, a.checkpoints);
         recomputeRemaining(a);
         break;
       }
       case 'REPORT_UNDONE': {
         // Reopen the most recently finished report, including one removed by the "error" label.
-        const fin = (r) => Date.parse(r.finish_ts);
-        let last = a.reports[a.reports.length - 1];
-        const gone = (a.discarded || []).reduce((m, r) => (!m || fin(r) > fin(m) ? r : m), null);
-        const wasGone = gone && (!last || fin(gone) > fin(last));
-        if (wasGone) last = gone;
+        const last = lastFinished(a);
         if (!last) return;
+        if (lastIsCheckpoint(a)) return; // the engine wants CHECKPOINT_UNDONE first
+        const wasGone = (a.discarded || []).includes(last);
         const c = a.current;
+        const cps = { plan: last.plan || [], splits: (last.splits || []).slice(), split_ts_ms: (last.split_ts_ms || []).slice() };
         const lastLabel = wasGone || last.label === String(last.report_index) ? '' : last.label;
         const running = c.mark_ms != null;
         if (c.merge_on_undo) {
           a.current = {
             index: last.report_index, label: lastLabel || c.label, started: true,
             active_s_at_mark: last.active_s + tcurAt(), mark_ms: running ? t : null,
-            origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+            origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false, ...cps,
           };
         } else {
           // The current report goes (back) to the set-aside list; after an automatic pick up, the time since
@@ -390,6 +516,7 @@
           a.current = {
             index: last.report_index, label: lastLabel, started: true, active_s_at_mark: last.active_s + extra,
             mark_ms: running ? t : null, origin: 'new', picked_active_s: 0, merge_on_undo: true, untouched_ok: false,
+            ...cps,
           };
         }
         if (wasGone) {
@@ -400,7 +527,6 @@
           a.graded -= 1;
           a.closed.active_finished_s -= last.active_s;
           a.balance_completed_s -= last.target_s - last.active_s;
-          if (last.excluded) a.excluded -= 1;
         }
         recomputeRemaining(a);
         break;
@@ -408,8 +534,26 @@
       case 'REPORT_SET_ASIDE': {
         if (a.status !== 'running' || a.n_total - a.graded - a.aside.length < 2) return;
         parkCurrent(a, tcurAt());
-        a.current = newCurrent(nextIndex(a), t, false);
+        a.current = newCurrent(nextIndex(a), t, false, a.checkpoints);
         recomputeRemaining(a);
+        break;
+      }
+      case 'CHECKPOINT_REACHED': {
+        const c = a.current;
+        const n = (c.plan || []).length;
+        const k = (c.splits || []).length + 1;
+        if (a.status !== 'running' || !a.in_progress || n < 2 || k >= n) return;
+        if (p.report_index != null && p.report_index !== c.index) return;
+        if (p.checkpoint != null && p.checkpoint !== k) return;
+        c.splits = (c.splits || []).concat([tcurAt()]);
+        c.split_ts_ms = (c.split_ts_ms || []).concat([Math.floor(t)]);
+        break;
+      }
+      case 'CHECKPOINT_UNDONE': {
+        const c = a.current;
+        if (!(c.splits || []).length) return;
+        c.splits = c.splits.slice(0, -1);
+        c.split_ts_ms = (c.split_ts_ms || []).slice(0, -1);
         break;
       }
       case 'REPORT_PICKED_UP': {
@@ -418,7 +562,7 @@
         if (!entry) return;
         const c = a.current;
         const tc = tcurAt();
-        const untouched = c.origin === 'new' && !c.label && tc < UNTOUCHED_S && c.untouched_ok;
+        const untouched = c.origin === 'new' && !c.label && tc < UNTOUCHED_S && c.untouched_ok && !(c.splits || []).length;
         if (!untouched) parkCurrent(a, tc);
         pickAside(a, entry, t, 'picked');
         if (untouched) {
@@ -451,13 +595,8 @@
         });
         break;
       }
-      case 'REPORT_EXCLUDED': {
-        const r = a.reports.find((x) => x.report_index === p.report_index);
-        if (!r) return;
-        r.excluded = p.excluded == null ? !r.excluded : !!p.excluded;
-        a.excluded = a.reports.filter((x) => x.excluded).length;
+      case 'REPORT_EXCLUDED': // The exclude feature was removed; the event is kept so old events logs still load.
         break;
-      }
       case 'REPORT_LABELED': {
         const label = String(p.label || '').trim();
         if (p.report_index === 'current' || p.report_index == null) {
@@ -471,6 +610,11 @@
       }
       case 'PARAM_CHANGED':
         for (const k of ['n_total', 'target_s', 'name', 'course']) if (k in p) a[k] = p[k];
+        if ('checkpoints' in p) {
+          // Reports that have reached a checkpoint keep the checkpoints they were timed with.
+          a.checkpoints = copyPlan(p.checkpoints);
+          for (const x of [a.current].concat(a.aside)) if (!(x.splits || []).length) x.plan = copyPlan(a.checkpoints);
+        }
         recomputeRemaining(a);
         break;
       case 'ASSIGNMENT_COMPLETED':
@@ -491,10 +635,17 @@
   function normalize(a) {
     if (!a) return a;
     if (!a.overhead) a.overhead = [];
+    if (!a.removed_breaks) a.removed_breaks = [];
     if (a.open_overhead === undefined) a.open_overhead = null;
     if (a.closed.overhead_s == null) a.closed.overhead_s = 0;
     if (a.closed.overhead_count == null) a.closed.overhead_count = 0;
     if (a.stats.session_overhead_s == null) a.stats.session_overhead_s = 0;
+    if (!a.checkpoints) a.checkpoints = [];
+    for (const x of [a.current].concat(a.aside || [], a.reports, a.discarded || [])) {
+      if (!x.plan) x.plan = [];
+      if (!x.splits) x.splits = [];
+      if (!x.split_ts_ms) x.split_ts_ms = [];
+    }
     return a;
   }
 
@@ -760,20 +911,44 @@
     toast(`Picked up #${idx}` + (parked ? `. #${prev} is set aside.` : '.'));
   }
 
+  // A report with checkpoints moves to its next part with C or Next part; Finish ends the last part.
+  const canNextPart = (a) => canFinish(a) && hasParts(a.current) && a.current.splits.length < a.current.plan.length - 1;
+  function doNextPart() {
+    const a = view;
+    if (!a || !hasParts(a.current) || a.status === 'completed') return;
+    if (!canFinish(a)) {
+      if (a.status === 'break') toast('Next part is disabled during a break. Resume first (Space).');
+      if (a.status === 'overhead') toast('Next part is disabled during overhead. End it first (O).');
+      return;
+    }
+    const c = a.current;
+    const k = c.splits.length + 1;
+    if (k >= c.plan.length) {
+      toast(`${c.plan[k - 1].name} is the last part. Finish (Enter) records it.`);
+      return;
+    }
+    const t = Date.now();
+    if (t - lastPartAt < FINISH_GUARD_MS) return; // guard against an accidental double press
+    lastPartAt = t;
+    sendEvent('CHECKPOINT_REACHED', { report_index: c.index, checkpoint: k });
+    const cur = view.current;
+    if (cur.splits.length !== k) return;
+    const end = cpEnds(cur.plan, view.target_s)[k - 1];
+    toast(`${cur.plan[k - 1].name} done, ${aheadText(cur.splits[k - 1] - end)}. Now ${cur.plan[k].name}.`);
+  }
+
   function doUndo() {
     const a = view;
-    if (!a || a.status === 'completed' || !(a.reports.length || (a.discarded || []).length)) return;
+    if (!a || a.status === 'completed') return;
+    if (lastIsCheckpoint(a)) {
+      const name = a.current.plan[a.current.splits.length - 1].name;
+      sendEvent('CHECKPOINT_UNDONE');
+      toast(`Undid the end of ${name}. Back on ${name}.`);
+      return;
+    }
+    if (!(a.reports.length || (a.discarded || []).length)) return;
     sendEvent('REPORT_UNDONE');
     toast(`Undid report #${view.current.index}`);
-  }
-  function doToggleExclude(idx) {
-    const a = view;
-    if (!a || a.status === 'completed' || !a.reports.length) return;
-    const r = idx == null ? a.reports[a.reports.length - 1] : a.reports.find((x) => x.report_index === idx);
-    if (!r) return;
-    const exclude = !r.excluded;
-    sendEvent('REPORT_EXCLUDED', { report_index: r.report_index, excluded: exclude });
-    toast(`Report #${r.report_index} ${exclude ? 'excluded from statistics' : 'included again'}`);
   }
   function doEndSession() {
     if (view && view.open_session) {
@@ -994,13 +1169,22 @@
     $('gap-text').innerHTML = `${lead} ${where} How should this gap be counted?`;
     const stopped = ['session_end', 'I stopped', `End the session at ${at}; the gap is not counted`];
     let opts;
-    if (st === 'break') {
+    if (st === 'break' && a.open_break) {
+      // A long gap during a break: the break may have been left open by mistake, for example overnight.
+      const since = clockWithDay(a.open_break.start_ms);
+      const long = hms((now() - a.open_break.start_ms) / 1000, true);
+      $('gap-text').innerHTML = `${lead} You've been on a break since ${esc(since)} (<strong>${long}</strong>). `
+        + 'Keep it as a break, or end the session when the break started?';
       opts = [
+        ['break', 'Keep it as a break', 'Keep counting it as break time'],
+        ['remove-break', `End the session at ${since}`, 'Remove the break; its time is not counted'],
         ['active', 'I was grading again', `End the break at ${at}; count the rest as active time on report #${k}`],
         ['overhead', 'I was doing overhead work', `End the break at ${at}; record the rest as overhead`],
-        ['break', 'Still on break', 'Keep counting it as break time'],
-        stopped,
       ];
+      // "I stopped" differs from ending at the break's start only when the break was already running before the gap.
+      if (info.startMs - a.open_break.start_ms >= 1000) {
+        opts.push(['session_end', 'I stopped', `End the session at ${at}; keep the break until then`]);
+      }
     } else if (st === 'overhead') {
       opts = [
         ['overhead', 'Still on overhead', 'Keep counting it as overhead'],
@@ -1026,7 +1210,14 @@
     if (!info) return;
     gapPending = null;
     $('dlg-gap').close();
-    if (view && view.open_session) {
+    if (cls === 'remove-break') {
+      const ob = view && view.status === 'break' && view.open_break;
+      if (ob) {
+        sendEvent('BREAK_REMOVED', { break_index: ob.index, count_as: 'none' });
+        lsSet(LS_BREAK, null);
+        toast(`Session ended at ${clockWithDay(ob.start_ms)}. The break is removed and not counted.`, null, 4000);
+      }
+    } else if (view && view.open_session) {
       // A break that goes on was just answered for, so the break check waits a full interval again.
       if (view.status === 'break') snoozeBreakCheck();
       sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso }, info.endMs);
@@ -1316,7 +1507,7 @@
       return `<div class="assign-row">
         <div class="a-main">
           <div class="a-name">${esc(r.name)}</div>
-          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded${r.n_excluded ? ` (${r.n_excluded} excluded)` : ''} · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
           ${sumErr[id] ? `<div class="a-meta neg">Summary failed: ${esc(sumErr[id])}</div>` : ''}
         </div>
         <div class="a-links">
@@ -1325,6 +1516,7 @@
           <a class="btn btn-small" href="${fileUrl(id, 'events', true)}">Events</a>
           <a class="btn btn-small" href="${fileUrl(id, 'reports', true)}">Reports</a>
           <a class="btn btn-small" href="${fileUrl(id, 'breaks', true)}">Breaks</a>
+          ${r.has_checkpoints ? `<a class="btn btn-small" href="${fileUrl(id, 'checkpoints', true)}">Checkpoints</a>` : ''}
           <button type="button" class="btn btn-small" data-regen="${esc(id)}">Regenerate summary</button>
         </div>
       </div>`;
@@ -1385,6 +1577,17 @@
     $('btn-finish').disabled = !canFinish(a);
     $('btn-finish').title = st === 'break' ? 'Disabled during a break'
       : st === 'overhead' ? 'Disabled during overhead' : a.remaining <= 0 ? 'All reports graded' : 'Enter';
+    const parts = !completed && a.remaining > 0 && hasParts(a.current);
+    show('btn-next-part', parts);
+    $('actions-running').classList.toggle('has-parts', parts);
+    show('legend-parts', parts);
+    if (parts) {
+      const next = $('btn-next-part');
+      next.disabled = !canNextPart(a);
+      const lastPart = a.current.splits.length >= a.current.plan.length - 1;
+      next.title = st === 'break' ? 'Disabled during a break'
+        : st === 'overhead' ? 'Disabled during overhead' : lastPart ? 'Last part: Finish records it' : 'C';
+    }
     const pause = $('btn-pause');
     pause.textContent = st === 'break' ? 'Resume' : st === 'overhead' ? 'End Overhead' : 'Pause';
     pause.classList.toggle('is-resume', st === 'break');
@@ -1392,10 +1595,9 @@
     pause.disabled = !(st === 'running' || st === 'break' || st === 'overhead');
     pause.title = st === 'overhead' ? 'O' : 'Space / B';
     $('btn-start').disabled = st !== 'idle';
-    $('btn-undo').disabled = completed || !(a.reports.length || (a.discarded || []).length);
-    $('btn-exclude').disabled = completed || !a.reports.length;
-    const last = a.reports[a.reports.length - 1];
-    $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
+    const undoPart = !completed && lastIsCheckpoint(a);
+    $('btn-undo').disabled = completed || !(undoPart || a.reports.length || (a.discarded || []).length);
+    $('btn-undo').textContent = undoPart ? 'Undo last part' : 'Undo last finish';
     $('btn-end').disabled = !a.open_session;
     $('btn-complete').disabled = completed;
 
@@ -1432,7 +1634,7 @@
     const id = a.id;
     const dev = a.stats.assignment;
     $('completed-panel').innerHTML = `
-      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded${a.excluded ? ` (${a.excluded} excluded)` : ''} ·
+      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded ·
         active <strong>${hms(a.closed.active_finished_s)}</strong> ·
         ${a.closed.overhead_s ? `overhead <strong>${hms(a.closed.overhead_s)}</strong> ·
         on task <strong>${hms(a.closed.active_finished_s + a.closed.overhead_s)}</strong> ·` : ''}
@@ -1444,6 +1646,7 @@
         <a class="btn" href="${fileUrl(id, 'events', true)}">Events CSV</a>
         <a class="btn" href="${fileUrl(id, 'reports', true)}">Reports CSV</a>
         <a class="btn" href="${fileUrl(id, 'breaks', true)}">Breaks CSV</a>
+        ${hasCheckpointData(a) ? `<a class="btn" href="${fileUrl(id, 'checkpoints', true)}">Checkpoints CSV</a>` : ''}
         <button type="button" class="btn" data-regen="${esc(id)}">Regenerate summary</button>
         <button type="button" class="btn" data-action="to-list">Assignments</button>
       </div>`;
@@ -1451,6 +1654,7 @@
 
   const CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg>';
   const PENCIL = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2z"/><path d="M10 4l2 2"/></svg>';
+  const TRASH = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11"/><path d="M6 4.5V3h4v1.5"/><path d="M4 4.5l.7 8.5h6.6l.7-8.5"/><path d="M6.8 7v4M9.2 7v4"/></svg>';
 
   function renderReports(a) {
     const body = $('reports-body');
@@ -1470,15 +1674,14 @@
       const devCls = r.deviation_s > 0 ? 'neg' : r.deviation_s < 0 ? 'pos' : '';
       const labelCell = editingIdx === r.report_index
         ? `<input type="text" data-edit="${r.report_index}" maxlength="120" value="${esc(hasLabel ? r.label : '')}" aria-label="Label for report ${r.report_index}">`
-        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}${r.excluded ? '<span class="tag">excluded</span>' : ''}`;
-      return `<tr class="${r.excluded ? 'excluded' : ''}">
+        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}`;
+      return `<tr>
         <td>${r.report_index}</td>
         <td class="lbl" title="${esc(hasLabel ? r.label : '')}">${labelCell}</td>
         <td class="num">${hms(r.active_s)}</td>
         <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r, scale)}</td>
         <td class="act">${ro ? '' : `
-          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>
-          <button type="button" class="icon-btn" data-exclude="${r.report_index}" aria-pressed="${r.excluded}" title="Toggle exclude from statistics">${r.excluded ? 'Include' : 'Exclude'}</button>`}
+          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>`}
         </td>
       </tr>`;
     }).join('');
@@ -1522,9 +1725,7 @@
       const live = a.status !== 'completed' && a.remaining > 0;
       const aside = a.aside || [];
       let over = 0;
-      let excl = 0;
       const marks = a.reports.map((r) => {
-        if (r.excluded) { excl++; return [r.report_index, 'seg-x']; }
         if (r.deviation_s > 0) { over++; return [r.report_index, 'seg-over']; }
         return [r.report_index, 'seg-done'];
       });
@@ -1541,15 +1742,14 @@
       bar.classList.toggle('dense', n > 60);
       const parts = [`${a.graded} of ${n} graded`];
       if (over) parts.push(`${over} over target`);
-      if (excl) parts.push(`${excl} excluded`);
       if (aside.length) parts.push(`${aside.length} set aside`);
       bar.setAttribute('aria-label', parts.join(', '));
       setVal('segbar-n', parts.slice(1).join(' · '));
     }
 
-    // last 12 counted reports of this session, scaled so the target sits at 80 % of the height
+    // last 12 reports of this session, scaled so the target sits at 80 % of the height
     const T = a.target_s;
-    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id && !r.excluded).slice(-12);
+    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id).slice(-12);
     const spark = $('s-avg-spark');
     spark.hidden = recent.length < 2 || !T;
     if (!spark.hidden) {
@@ -1675,15 +1875,22 @@
     }
   }
 
+  const BREAKS_SHOWN = 5; // rows shown until "Show all" is pressed
+  let breaksAll = false;
   function renderBreaks(a) {
-    const rows = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
-      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts))
-      .slice(-5).reverse();
+    const all = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
+      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts));
+    const rows = (breaksAll ? all : all.slice(-BREAKS_SHOWN)).reverse();
+    const more = $('btn-breaks-all');
+    more.hidden = all.length <= BREAKS_SHOWN;
+    more.textContent = breaksAll ? 'Show recent' : `Show all (${all.length})`;
+    more.setAttribute('aria-expanded', String(breaksAll));
     const body = $('breaks-body');
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty">No breaks or overhead yet</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="empty">No breaks or overhead yet</td></tr>';
       return;
     }
+    const ro = a.status === 'completed';
     body.innerHTML = rows.map((b) => {
       const open = b.end_ts === '' || b.end_ts == null;
       const reason = [cap(b.reason), b.note].filter(Boolean).join(': ');
@@ -1691,14 +1898,50 @@
       const k = b.during_report_index;
       const report = k > a.n_total ? `after #${k - 1}` : `#${k}`;
       const ovh = b.kind === 'overhead';
+      // A closed break can be removed; the open one ends with Resume, and overhead is not removable.
+      const removable = !ro && !ovh && !open;
       return `<tr>
         <td><span class="kind kind-${ovh ? 'overhead' : 'break'}">${ovh ? 'Overhead' : 'Break'}</span></td>
         <td>${report}</td>
         <td>${Number.isFinite(start) ? esc(clockWithDay(start)) : ''}</td>
         <td class="num"${open ? ` id="open-${ovh ? 'overhead' : 'break'}-dur"` : ''}>${open ? '' : hms(b.duration_s)}</td>
         <td>${open ? '<span class="muted">ongoing</span>' : (esc(reason) || '<span class="muted">—</span>')}</td>
+        <td class="act">${removable ? `<button type="button" class="icon-btn" data-break-remove="${b.break_index}" aria-label="Remove break ${b.break_index}" title="Remove break">${TRASH}</button>` : ''}</td>
       </tr>`;
     }).join('');
+  }
+
+  // ---- remove a break recorded in error (issue #26)
+  let removingBreak = null; // break_index the remove dialog is open for
+  function openRemoveBreak(idx) {
+    const a = view;
+    const b = a && a.status !== 'completed' && a.breaks.find((x) => x.break_index === idx);
+    if (!b || b.end_ts === '' || b.end_ts == null) return;
+    removingBreak = idx;
+    const start = Date.parse(b.start_ts);
+    const end = Date.parse(b.end_ts);
+    const from = Number.isFinite(start) ? clockWithDay(start) : '';
+    const to = Number.isFinite(end) ? clockWithDay(end) : '';
+    const k = b.during_report_index;
+    $('remove-break-text').innerHTML = `Break #${b.break_index} started at ${esc(from)} and lasted `
+      + `<strong>${hms(b.duration_s)}</strong>. How should this time count?`;
+    const opts = [['none', 'Not marking time',
+      `Take it out of the session, as if the session had ended at ${from} and started again at ${to}`]];
+    if (b.can_mark) opts.push(['report', `Marking time on report #${k}`, `Count it as active time on report #${k}`]);
+    $('remove-break-options').innerHTML = opts.map(([how, title, sub]) =>
+      `<button type="button" class="btn" data-remove-as="${how}">${esc(title)}<small>${esc(sub)}</small></button>`).join('');
+    $('dlg-remove-break').showModal();
+  }
+  function removeBreak(how) {
+    const idx = removingBreak;
+    removingBreak = null;
+    $('dlg-remove-break').close();
+    const b = view && view.breaks.find((x) => x.break_index === idx);
+    if (!b) return;
+    const k = b.during_report_index;
+    sendEvent('BREAK_REMOVED', { break_index: idx, count_as: how });
+    toast(how === 'report' ? `Removed break #${idx}. Its time counts on report #${k}.`
+      : `Removed break #${idx}. Its time is not counted.`);
   }
 
   function renderExportMenu(a) {
@@ -1708,6 +1951,7 @@
       <a href="${fileUrl(id, 'events', true)}">Events CSV</a>
       <a href="${fileUrl(id, 'reports', true)}">Reports CSV</a>
       <a href="${fileUrl(id, 'breaks', true)}">Breaks CSV</a>
+      ${hasCheckpointData(a) ? `<a href="${fileUrl(id, 'checkpoints', true)}">Checkpoints CSV</a>` : ''}
       <a href="/api/file?table=assignments&amp;download=1">Assignments CSV (all)</a>
       ${done ? `<hr><a href="${fileUrl(id, 'summary_html')}" target="_blank" rel="noopener">Open summary</a>
       <a href="${fileUrl(id, 'summary_md', true)}">Summary (MD)</a>` : ''}
@@ -1792,6 +2036,47 @@
     wm.style.display = warnAt >= T || hide ? 'none' : '';
   }
 
+  let cpKey = ''; // checkpoint ticks last drawn
+  /**
+   * A tick across the ring where each part but the last should end. A reached part's tick turns green
+   * when it was reached by then (ahead) and red when later (behind); a tick the timer has passed
+   * before its part was reached turns red too.
+   */
+  function renderCpMarks(a, tcur, T, hide) {
+    const c = a.current;
+    const marks = [];
+    if (!hide && T > 0 && hasParts(c)) {
+      const ends = cpEnds(c.plan, T);
+      for (let k = 0; k < c.plan.length - 1; k++) {
+        if (ends[k] >= T) break;
+        const reached = k < c.splits.length;
+        const cls = reached ? (c.splits[k] <= ends[k] ? 'ahead' : 'behind')
+          : tcur > ends[k] ? 'behind' : k === c.splits.length ? 'next' : '';
+        marks.push([((360 * ends[k]) / T).toFixed(2), cls]);
+      }
+    }
+    const key = marks.map((m) => m.join(':')).join('|');
+    if (key === cpKey) return;
+    cpKey = key;
+    $('cur-cp-marks').innerHTML = marks.map(([deg, cls]) => `<g transform="rotate(${deg} 60 60)">
+      <line class="cp-gap" x1="60" y1="2.5" x2="60" y2="13.5"/><line class="cp-mark ${cls}" x1="60" y1="2.5" x2="60" y2="13.5"/></g>`).join('');
+  }
+
+  /** The sub-line while timing a report with checkpoints: "Report #9 · Q2 of 4 · 1:10 left for Q2 · Q1 0:20 ahead". */
+  function partLine(a, name, tcur) {
+    const c = a.current;
+    const n = c.plan.length;
+    const k = Math.min(c.splits.length, n - 1);
+    const ends = cpEnds(c.plan, a.target_s);
+    const cp = c.plan[k].name;
+    // "Q2 of 4" when the name already ends in its number, "Rubric (4 of 4)" otherwise
+    const bits = [name, new RegExp(`(^|\\D)${k + 1}$`).test(cp) ? `${cp} of ${n}` : `${cp} (${k + 1} of ${n})`];
+    const left = ends[k] - tcur;
+    bits.push(left >= 0 ? `${hms(left, true)} left for ${cp}` : `${hms(-left, true)} over for ${cp}`);
+    if (k > 0) bits.push(`${c.plan[k - 1].name} ${aheadText(c.splits[k - 1] - ends[k - 1])}`);
+    return bits.join(' · ');
+  }
+
   function setVal(id, text, cls) {
     const el = $(id);
     if (el.textContent !== text) el.textContent = text;
@@ -1845,7 +2130,8 @@
     setVal('cur-timer', timerText);
     setVal('mini-timer', timerText);
     setVal('mini-of', allDone ? '' : `/ ${hms(T)}`);
-    setVal('mini-title', title);
+    const parts = !allDone && st !== 'completed' && hasParts(a.current);
+    setVal('mini-title', parts ? `${title} · ${a.current.plan[Math.min(a.current.splits.length, a.current.plan.length - 1)].name}` : title);
     const mini = $('minibar');
     if (mini.dataset.state !== state) mini.dataset.state = state;
     if (mini.style.getPropertyValue('--pace') !== pace) mini.style.setProperty('--pace', pace);
@@ -1853,6 +2139,7 @@
     $('cur-timer').classList.toggle('timer-long', timerText.length > 5);
     setVal('cur-of', allDone ? '' : `of ${hms(T)}`);
     renderRing(L.tcur, T, warnAt, overAt, allDone);
+    renderCpMarks(a, L.tcur, T, allDone || st === 'completed');
 
     let sub = '';
     if (state === 'completed') sub = '';
@@ -1866,7 +2153,8 @@
       sub = a.current.active_s_at_mark > 0
         ? `Session ended. ${name} continues from ${hms(L.tcur, true)} on Start session.`
         : `Start a session to begin timing report #${a.current.index}.`;
-    } else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
+    } else if (parts) sub = partLine(a, name, L.tcur);
+    else if (L.tcur >= T) sub = `${hmsSigned(L.tcur - T, true)} over target ${hms(T)}`;
     else sub = `${hms(T - L.tcur, true)} left of ${hms(T)} target`;
     setVal('cur-sub', sub);
     if (st === 'break') setVal('break-timer', hms(L.breakCur, true));
@@ -1880,14 +2168,12 @@
     setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
     setVal('s-balance-n', bal > 0 ? 'ahead of target' : bal < 0 ? 'behind target' : 'on target');
 
-    // Mean active time of this session's finished, non-excluded reports. It covers the session only,
+    // Mean active time of this session's finished reports. It covers the session only,
     // because the mean for the whole assignment already appears as the pace under Projected left.
     const sessReports = a.reports.filter((r) => r.session_id === a.stats.session_id);
-    const counted = sessReports.filter((r) => !r.excluded);
-    const nx = sessReports.length - counted.length;
-    setVal('s-avg', counted.length ? hms(counted.reduce((s, r) => s + r.active_s, 0) / counted.length) : '--:--');
-    setVal('s-avg-n', counted.length
-      ? `${counted.length} report${counted.length === 1 ? '' : 's'}${nx ? ` · ${nx} excluded` : ''}`
+    setVal('s-avg', sessReports.length ? hms(sessReports.reduce((s, r) => s + r.active_s, 0) / sessReports.length) : '--:--');
+    setVal('s-avg-n', sessReports.length
+      ? `${sessReports.length} report${sessReports.length === 1 ? '' : 's'}`
       : 'no reports finished this session');
 
     setVal('s-proj', allDone ? '—' : hms(L.projLeft));
@@ -2057,6 +2343,7 @@
     f.n_total.value = a.n_total;
     f.n_total.min = Math.max(1, a.graded);
     f.target.value = hms(a.target_s);
+    f.checkpoints.value = checkpointsText(a.checkpoints);
     f.warn_ratio.value = s.warn_ratio;
     f.over_ratio.value = s.over_ratio;
     f.gap_prompt_s.value = s.gap_prompt_s;
@@ -2100,6 +2387,9 @@
       if (course !== (a.course || '')) param.course = course;
       if (Number.isInteger(n) && n !== a.n_total) param.n_total = n;
       if (tgt > 0 && tgt !== a.target_s) param.target_s = tgt;
+      const cps = parseCheckpoints(f.checkpoints.value, tgt > 0 ? tgt : a.target_s);
+      if (cps.error) bad(f.checkpoints, cps.error);
+      else if (JSON.stringify(cps.list) !== JSON.stringify(copyPlan(a.checkpoints))) param.checkpoints = cps.list;
     }
     const warn = Number(f.warn_ratio.value);
     const over = Number(f.over_ratio.value);
@@ -2174,14 +2464,21 @@
     if (!name) bad(f.name, 'Name is required.');
     if (!nText || !Number.isInteger(n) || n < 1) bad(f.n_total, 'Number of reports must be a whole number of at least 1.');
     if (!(tgt > 0)) bad(f.target, 'Target must be mm:ss (for example 15:00) and greater than zero.');
+    const cps = parseCheckpoints(f.checkpoints.value, tgt);
+    if (cps.error) {
+      bad(f.checkpoints, cps.error);
+      $('create-parts').open = true;
+    }
     if (errs.length) {
       errEl.textContent = errs.join(' ');
       errEl.hidden = false;
       return;
     }
     errEl.hidden = true;
+    const body = { name, course, n_total: n, target_s: tgt, ts_ms: Math.round(now()) };
+    if (cps.list.length) body.checkpoints = cps.list;
     try {
-      const r = await apiPost('/api/assignments', { name, course, n_total: n, target_s: tgt, ts_ms: Math.round(now()) });
+      const r = await apiPost('/api/assignments', body);
       if (!r.ok) {
         errEl.textContent = r.body.error || `Could not create the assignment (${r.status}).`;
         errEl.hidden = false;
@@ -2195,6 +2492,7 @@
     }
     f.reset();
     f.target.value = '15:00';
+    $('create-parts').open = false;
     screen = 'tracker';
     render();
     toast(`Created “${name}”. Press Start session when you begin.`);
@@ -2284,9 +2582,11 @@
         e.preventDefault();
         if (!e.repeat) doOverheadToggle();
         break;
-      case 'x':
-        e.preventDefault();
-        if (!e.repeat) doToggleExclude(null);
+      case 'c':
+        if (hasParts(view.current) && view.status !== 'completed') {
+          e.preventDefault();
+          if (!e.repeat) doNextPart();
+        }
         break;
       case 'l':
         if (view.status !== 'completed') {
@@ -2335,6 +2635,8 @@
     $('btn-finish').addEventListener('click', doFinish);
     $('btn-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     $('mini-finish').addEventListener('click', doFinish);
+    $('btn-next-part').addEventListener('click', doNextPart);
+    $('mini-next').addEventListener('click', doNextPart);
     $('mini-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     window.addEventListener('scroll', scheduleMini, { passive: true });
     window.addEventListener('resize', scheduleMini);
@@ -2369,7 +2671,6 @@
     $('btn-aside').addEventListener('click', doSetAside);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
-    $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
     $('btn-end').addEventListener('click', doEndSession);
     $('btn-settings').addEventListener('click', openSettings);
     $('btn-assignments').addEventListener('click', () => { screen = 'list'; render(); refreshState(); });
@@ -2434,9 +2735,11 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check],[data-break-remove],[data-remove-as]');
       if (!el) return;
       if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
+      if (el.dataset.breakRemove) return openRemoveBreak(Number(el.dataset.breakRemove));
+      if (el.dataset.removeAs) return removeBreak(el.dataset.removeAs);
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
       if (el.dataset.breakCheck) return resolveBreakCheck(el.dataset.breakCheck);
       if (el.hasAttribute('data-close')) return el.closest('dialog').close();
@@ -2447,7 +2750,6 @@
       }
       if (el.dataset.activate) return activate(el.dataset.activate);
       if (el.dataset.regen) return apiCall('/api/summary', { assignment_id: el.dataset.regen }, 'Summary regenerated');
-      if (el.dataset.exclude) return doToggleExclude(Number(el.dataset.exclude));
       if (el.dataset.labelEdit) {
         editingIdx = Number(el.dataset.labelEdit);
         renderReports(view);
@@ -2481,10 +2783,15 @@
     gapDlg.addEventListener('cancel', (e) => e.preventDefault());
     gapDlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });
     gapDlg.addEventListener('close', () => { if (gapPending) gapDlg.showModal(); });
-    for (const id of ['dlg-complete', 'dlg-settings']) {
+    for (const id of ['dlg-complete', 'dlg-settings', 'dlg-remove-break']) {
       const d = $(id);
       d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
     }
+    $('dlg-remove-break').addEventListener('close', () => { removingBreak = null; });
+    $('btn-breaks-all').addEventListener('click', () => {
+      breaksAll = !breaksAll;
+      if (view) renderBreaks(view);
+    });
 
     // Session average tile: the trend popup
     const avgTile = $('s-avg-tile');
@@ -2544,6 +2851,11 @@
       const mp = $('mini-pause');
       mf.disabled = fin.disabled;
       mf.title = fin.title;
+      const next = $('btn-next-part');
+      const mn = $('mini-next');
+      mn.hidden = next.hidden;
+      mn.disabled = next.disabled;
+      mn.title = next.title;
       if (mp.textContent !== pause.textContent) mp.textContent = pause.textContent;
       mp.disabled = pause.disabled;
       mp.title = pause.title;
