@@ -213,7 +213,6 @@
     a.graded -= 1;
     a.closed.active_finished_s -= r.active_s;
     a.balance_completed_s -= r.target_s - r.active_s;
-    if (r.excluded) a.excluded -= 1;
     moveBreakTime(a, r, 1);
     recomputeRemaining(a);
   }
@@ -348,7 +347,7 @@
           assignment_id: a.id, session_id: a.open_session ? a.open_session.id : 0, report_index: c.index,
           label: label || String(c.index), start_ts: '', finish_ts: isoLocal(t), active_s: act, break_s_within: 0,
           target_s: a.target_s, deviation_s: act - a.target_s,
-          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100, excluded: false,
+          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100,
         });
         a.graded += 1;
         a.closed.active_finished_s += act;
@@ -400,7 +399,6 @@
           a.graded -= 1;
           a.closed.active_finished_s -= last.active_s;
           a.balance_completed_s -= last.target_s - last.active_s;
-          if (last.excluded) a.excluded -= 1;
         }
         recomputeRemaining(a);
         break;
@@ -451,13 +449,8 @@
         });
         break;
       }
-      case 'REPORT_EXCLUDED': {
-        const r = a.reports.find((x) => x.report_index === p.report_index);
-        if (!r) return;
-        r.excluded = p.excluded == null ? !r.excluded : !!p.excluded;
-        a.excluded = a.reports.filter((x) => x.excluded).length;
+      case 'REPORT_EXCLUDED': // The exclude feature was removed; the event is kept so old events logs still load.
         break;
-      }
       case 'REPORT_LABELED': {
         const label = String(p.label || '').trim();
         if (p.report_index === 'current' || p.report_index == null) {
@@ -765,15 +758,6 @@
     if (!a || a.status === 'completed' || !(a.reports.length || (a.discarded || []).length)) return;
     sendEvent('REPORT_UNDONE');
     toast(`Undid report #${view.current.index}`);
-  }
-  function doToggleExclude(idx) {
-    const a = view;
-    if (!a || a.status === 'completed' || !a.reports.length) return;
-    const r = idx == null ? a.reports[a.reports.length - 1] : a.reports.find((x) => x.report_index === idx);
-    if (!r) return;
-    const exclude = !r.excluded;
-    sendEvent('REPORT_EXCLUDED', { report_index: r.report_index, excluded: exclude });
-    toast(`Report #${r.report_index} ${exclude ? 'excluded from statistics' : 'included again'}`);
   }
   function doEndSession() {
     if (view && view.open_session) {
@@ -1316,7 +1300,7 @@
       return `<div class="assign-row">
         <div class="a-main">
           <div class="a-name">${esc(r.name)}</div>
-          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded${r.n_excluded ? ` (${r.n_excluded} excluded)` : ''} · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
           ${sumErr[id] ? `<div class="a-meta neg">Summary failed: ${esc(sumErr[id])}</div>` : ''}
         </div>
         <div class="a-links">
@@ -1393,9 +1377,6 @@
     pause.title = st === 'overhead' ? 'O' : 'Space / B';
     $('btn-start').disabled = st !== 'idle';
     $('btn-undo').disabled = completed || !(a.reports.length || (a.discarded || []).length);
-    $('btn-exclude').disabled = completed || !a.reports.length;
-    const last = a.reports[a.reports.length - 1];
-    $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
     $('btn-end').disabled = !a.open_session;
     $('btn-complete').disabled = completed;
 
@@ -1432,7 +1413,7 @@
     const id = a.id;
     const dev = a.stats.assignment;
     $('completed-panel').innerHTML = `
-      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded${a.excluded ? ` (${a.excluded} excluded)` : ''} ·
+      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded ·
         active <strong>${hms(a.closed.active_finished_s)}</strong> ·
         ${a.closed.overhead_s ? `overhead <strong>${hms(a.closed.overhead_s)}</strong> ·
         on task <strong>${hms(a.closed.active_finished_s + a.closed.overhead_s)}</strong> ·` : ''}
@@ -1470,15 +1451,14 @@
       const devCls = r.deviation_s > 0 ? 'neg' : r.deviation_s < 0 ? 'pos' : '';
       const labelCell = editingIdx === r.report_index
         ? `<input type="text" data-edit="${r.report_index}" maxlength="120" value="${esc(hasLabel ? r.label : '')}" aria-label="Label for report ${r.report_index}">`
-        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}${r.excluded ? '<span class="tag">excluded</span>' : ''}`;
-      return `<tr class="${r.excluded ? 'excluded' : ''}">
+        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}`;
+      return `<tr>
         <td>${r.report_index}</td>
         <td class="lbl" title="${esc(hasLabel ? r.label : '')}">${labelCell}</td>
         <td class="num">${hms(r.active_s)}</td>
         <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r, scale)}</td>
         <td class="act">${ro ? '' : `
-          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>
-          <button type="button" class="icon-btn" data-exclude="${r.report_index}" aria-pressed="${r.excluded}" title="Toggle exclude from statistics">${r.excluded ? 'Include' : 'Exclude'}</button>`}
+          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>`}
         </td>
       </tr>`;
     }).join('');
@@ -1522,9 +1502,7 @@
       const live = a.status !== 'completed' && a.remaining > 0;
       const aside = a.aside || [];
       let over = 0;
-      let excl = 0;
       const marks = a.reports.map((r) => {
-        if (r.excluded) { excl++; return [r.report_index, 'seg-x']; }
         if (r.deviation_s > 0) { over++; return [r.report_index, 'seg-over']; }
         return [r.report_index, 'seg-done'];
       });
@@ -1541,15 +1519,14 @@
       bar.classList.toggle('dense', n > 60);
       const parts = [`${a.graded} of ${n} graded`];
       if (over) parts.push(`${over} over target`);
-      if (excl) parts.push(`${excl} excluded`);
       if (aside.length) parts.push(`${aside.length} set aside`);
       bar.setAttribute('aria-label', parts.join(', '));
       setVal('segbar-n', parts.slice(1).join(' · '));
     }
 
-    // last 12 counted reports of this session, scaled so the target sits at 80 % of the height
+    // last 12 reports of this session, scaled so the target sits at 80 % of the height
     const T = a.target_s;
-    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id && !r.excluded).slice(-12);
+    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id).slice(-12);
     const spark = $('s-avg-spark');
     spark.hidden = recent.length < 2 || !T;
     if (!spark.hidden) {
@@ -1880,14 +1857,12 @@
     setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
     setVal('s-balance-n', bal > 0 ? 'ahead of target' : bal < 0 ? 'behind target' : 'on target');
 
-    // Mean active time of this session's finished, non-excluded reports. It covers the session only,
+    // Mean active time of this session's finished reports. It covers the session only,
     // because the mean for the whole assignment already appears as the pace under Projected left.
     const sessReports = a.reports.filter((r) => r.session_id === a.stats.session_id);
-    const counted = sessReports.filter((r) => !r.excluded);
-    const nx = sessReports.length - counted.length;
-    setVal('s-avg', counted.length ? hms(counted.reduce((s, r) => s + r.active_s, 0) / counted.length) : '--:--');
-    setVal('s-avg-n', counted.length
-      ? `${counted.length} report${counted.length === 1 ? '' : 's'}${nx ? ` · ${nx} excluded` : ''}`
+    setVal('s-avg', sessReports.length ? hms(sessReports.reduce((s, r) => s + r.active_s, 0) / sessReports.length) : '--:--');
+    setVal('s-avg-n', sessReports.length
+      ? `${sessReports.length} report${sessReports.length === 1 ? '' : 's'}`
       : 'no reports finished this session');
 
     setVal('s-proj', allDone ? '—' : hms(L.projLeft));
@@ -2284,10 +2259,6 @@
         e.preventDefault();
         if (!e.repeat) doOverheadToggle();
         break;
-      case 'x':
-        e.preventDefault();
-        if (!e.repeat) doToggleExclude(null);
-        break;
       case 'l':
         if (view.status !== 'completed') {
           e.preventDefault();
@@ -2369,7 +2340,6 @@
     $('btn-aside').addEventListener('click', doSetAside);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
-    $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
     $('btn-end').addEventListener('click', doEndSession);
     $('btn-settings').addEventListener('click', openSettings);
     $('btn-assignments').addEventListener('click', () => { screen = 'list'; render(); refreshState(); });
@@ -2434,7 +2404,7 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check]');
       if (!el) return;
       if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
@@ -2447,7 +2417,6 @@
       }
       if (el.dataset.activate) return activate(el.dataset.activate);
       if (el.dataset.regen) return apiCall('/api/summary', { assignment_id: el.dataset.regen }, 'Summary regenerated');
-      if (el.dataset.exclude) return doToggleExclude(Number(el.dataset.exclude));
       if (el.dataset.labelEdit) {
         editingIdx = Number(el.dataset.labelEdit);
         renderReports(view);
