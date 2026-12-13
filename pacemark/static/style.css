@@ -304,10 +304,16 @@ legend + * { clear: both; }
 .mini-timer.is-editable { padding: 0 4px; margin: 0 -4px; border-radius: 6px; }
 .timer.is-editable:hover, .mini-timer.is-editable:hover { background: var(--fill); }
 .timer.is-editable:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+/* The field uses the timer's type and stays centred inside the ring's hollow. Its width is a share of the
+   ring: "mm:ss" fits at full size, and longer text switches to the smaller size (.edit-long). */
 .timer-edit {
-  width: 5.6ch; padding: 0 .08em; border: 0; border-radius: 10px; text-align: center;
-  font-size: 17cqw; background: var(--fill); color: var(--text);
+  justify-self: center; box-sizing: border-box; width: 62cqw; min-width: 0; padding: .04em .12em; margin: 0;
+  border: 0; border-radius: 10px; text-align: center;
+  font: 500 17cqw/1.1 var(--mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums;
+  background: var(--fill); color: var(--text);
 }
+.timer-edit.edit-long { font-size: 12.5cqw; }
+#cur-timer-hint { white-space: nowrap; }
 .timer-edit:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
 .timer-edit[aria-invalid="true"] { box-shadow: 0 0 0 2px var(--bad); }
 

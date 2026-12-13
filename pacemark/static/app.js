@@ -785,6 +785,12 @@
     return `${Math.floor(s / 60)}:${p2(s % 60)}`;
   };
 
+  // Past "mm:ss" the field uses a smaller size, as the timer does, so the text stays inside the ring.
+  function fitTimeEdit() {
+    const inp = $('cur-timer-edit');
+    inp.classList.toggle('edit-long', inp.value.length > 5);
+  }
+
   function openTimeEdit(fromMini) {
     const a = view;
     if (!canEditTime(a) || screen !== 'tracker') return;
@@ -793,6 +799,7 @@
       timeEdit = { index: a.current.index, text: mss(liveOf(a, now()).tcur) };
       inp.value = timeEdit.text;
       inp.removeAttribute('aria-invalid');
+      fitTimeEdit();
     }
     renderTracker();
     if (fromMini === true) {
@@ -1997,7 +2004,10 @@
         closeTimeEdit();
       }
     });
-    timeInput.addEventListener('input', () => timeInput.removeAttribute('aria-invalid'));
+    timeInput.addEventListener('input', () => {
+      timeInput.removeAttribute('aria-invalid');
+      fitTimeEdit();
+    });
     timeInput.addEventListener('blur', () => { if (timeEdit) closeTimeEdit(); });
     $('btn-overhead').addEventListener('click', doOverheadToggle);
     $('btn-aside').addEventListener('click', doSetAside);
