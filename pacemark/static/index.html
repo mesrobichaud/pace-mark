@@ -165,6 +165,15 @@
         <span class="break-label">Break</span>
         <span class="break-timer" id="break-timer">00:00</span>
       </div>
+      <!-- "Still on break?" check (issue #6); app.js shows it once the break passes the set length -->
+      <div class="break-check" id="break-check" role="status" hidden>
+        <p class="break-check-text" id="break-check-text">Still on break?</p>
+        <div class="break-check-actions">
+          <button type="button" class="btn btn-small" data-break-check="still">Still on break</button>
+          <button type="button" class="btn btn-small btn-primary" data-break-check="now">Back now</button>
+          <button type="button" class="btn btn-small" data-break-check="appeared" id="break-check-appeared">I was back when this appeared</button>
+        </div>
+      </div>
       <div class="chip-row" id="break-reasons" role="group" aria-label="Break reason">
         <button type="button" class="chip" data-reason="personal">Personal</button>
         <button type="button" class="chip" data-reason="interruption">Interruption</button>
@@ -343,6 +352,18 @@
         <button type="button" class="btn btn-small" id="btn-test-beep">Test sound</button>
       </div>
       <label class="check"><input type="checkbox" name="wake_lock"> Keep the screen awake during a session</label>
+    </fieldset>
+    <fieldset>
+      <legend>Time away</legend>
+      <div class="form-grid">
+        <label class="field" id="idle-field" hidden><span>Ask about time away after (min)</span><input type="number" name="idle_prompt_min" min="0" step="1" inputmode="numeric"></label>
+        <label class="field"><span>Check in during breaks after (min)</span><input type="number" name="break_check_min" min="0" step="1" inputmode="numeric"></label>
+      </div>
+      <p class="muted small"><span id="idle-note" hidden>Time away is how long the computer has had no keyboard or mouse input in any app. Only that number of seconds is read. </span>Set a check to 0 to turn it off.</p>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" name="break_check_tone"> Soft tone when the break check appears</label>
+        <button type="button" class="btn btn-small" id="btn-test-tone">Test sound</button>
+      </div>
     </fieldset>
     <p class="form-error" id="settings-error" role="alert" hidden></p>
     <div class="modal-actions">
