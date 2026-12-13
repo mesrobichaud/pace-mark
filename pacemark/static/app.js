@@ -16,6 +16,7 @@
   const LS_LABEL = 'gpt.labelDraft';
   const LS_BREAK = 'gpt.breakDraft';
   const LS_OVERHEAD = 'gpt.overheadDraft';
+  const LS_BREAK_CHECK = 'gpt.breakCheck';
   const LS_THEME = 'pm.theme'; // also read by the inline script in index.html <head>
   // Timer ring of blocks in a 120-unit viewBox: block centres sit on r = 52, each 6.5 units deep.
   const RING_R = 52;
@@ -29,6 +30,7 @@
   const HEARTBEAT_MS = 5000;
   const RETRY_MS = 3000;
   const POLL_MS = 20000;
+  const IDLE_POLL_MS = 5000;
   const FINISH_GUARD_MS = 350;
 
   const $ = (id) => document.getElementById(id);
@@ -582,9 +584,10 @@
     }
   }
 
-  function sendEvent(type, payload) {
+  /** Queue an event at `ts` (epoch ms), or now. A past `ts` must not be before the last event. */
+  function sendEvent(type, payload, ts) {
     if (!view) return null;
-    const ev = { assignment_id: view.id, event_type: type, payload: payload || {}, ts_ms: now(), uid: uuid() };
+    const ev = { assignment_id: view.id, event_type: type, payload: payload || {}, ts_ms: ts == null ? now() : ts, uid: uuid() };
     queue.push(ev);
     saveQueue();
     applyOptimistic(view, ev);
@@ -667,14 +670,18 @@
       lsSet(LS_BREAK, null);
       sendEvent('BREAK_START');
     } else if (a.status === 'break') {
-      const d = breakDraft();
-      const payload = {};
-      if (d.reason) payload.reason = d.reason;
-      const note = draftNote(d);
-      if (note) payload.note = note;
-      sendEvent('BREAK_END', payload);
-      lsSet(LS_BREAK, null);
+      endBreak();
     }
+  }
+  /** End the break at `ts` (epoch ms), or now, with the reason and note picked in the break panel. */
+  function endBreak(ts) {
+    const d = breakDraft();
+    const payload = {};
+    if (d.reason) payload.reason = d.reason;
+    const note = draftNote(d);
+    if (note) payload.note = note;
+    sendEvent('BREAK_END', payload, ts);
+    lsSet(LS_BREAK, null);
   }
   function doOverheadToggle() {
     const a = view;
@@ -871,18 +878,26 @@
     showGap({ startMs: a.last_event.ts_ms, startIso: a.last_event.timestamp, kind: 'closed' });
   }
 
+  /**
+   * Ask how to count a gap. `info`: {startMs, startIso, kind: 'closed' | 'sleep' | 'idle', endMs?}.
+   * With `endMs` (an idle gap ends when input resumed), the answer is recorded at that time, so the
+   * time between coming back and answering stays report time.
+   */
   function showGap(info) {
     const a = view;
     if (!a || gapPending) return;
     gapPending = info;
+    idleAway = null; // one prompt per gap: this one covers any idle time too
     const dlg = $('dlg-gap');
-    const dur = hms((now() - info.startMs) / 1000, true);
+    const dur = hms(((info.endMs != null ? info.endMs : now()) - info.startMs) / 1000, true);
     const at = clockWithDay(info.startMs);
     const k = a.current.index;
     const st = a.status;
     const lead = info.kind === 'sleep'
       ? `The computer appears to have slept, or the page was suspended, for <strong>${dur}</strong> (since ${at}).`
-      : `The tracker was closed for <strong>${dur}</strong> (since the last event at ${at}).`;
+      : info.kind === 'idle'
+        ? `Away for <strong>${dur}</strong> since ${at}: no keyboard or mouse input until ${clockWithDay(info.endMs)}.`
+        : `The tracker was closed for <strong>${dur}</strong> (since the last event at ${at}).`;
     const where = st === 'break' ? 'You were on a break.'
       : st === 'overhead' ? 'You were doing overhead work.' : `Report #${k} was being timed.`;
     $('gap-text').innerHTML = `${lead} ${where} How should this gap be counted?`;
@@ -921,35 +936,194 @@
     gapPending = null;
     $('dlg-gap').close();
     if (view && view.open_session) {
-      sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso });
+      // A break that goes on was just answered for, so the break check waits a full interval again.
+      if (view.status === 'break') snoozeBreakCheck();
+      sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso }, info.endMs);
     }
     writeHeartbeat();
+  }
+
+  // ------------------------------------------------------------------ time away from the computer (issue #6)
+  // The server reads how long the computer has had no keyboard or mouse input, in any app. While a report
+  // is timed, the page checks it every few seconds. Once it passes the set minutes, the time away is taken to
+  // start at the last input; nothing changes on screen. When input resumes, the gap dialog asks how to count it.
+  // setInterval keeps running while the tab is in the background (browsers slow it to about once a minute
+  // there), which is the point: marking usually happens in another app.
+  let idleSupported = false; // the server can read idle time (not in the demo, nor on Linux)
+  let idleKnown = false;     // the server has answered at least once
+  let idleAway = null;       // {startMs} once input has stopped for longer than the threshold
+  let idleBusy = false;
+  let swallowKeyUp = false;
+
+  async function readIdle() {
+    try {
+      const res = await fetch('/api/idle', { cache: 'no-store' });
+      const body = await res.json().catch(() => ({}));
+      idleKnown = true;
+      // Once supported, one failed reading doesn't turn the check off; it is skipped instead.
+      idleSupported = res.ok && (!!body.supported || idleSupported);
+      return res.ok && typeof body.idle_s === 'number' ? body.idle_s : null;
+    } catch (e) {
+      return null; // server not reachable: keep the last answer about support
+    }
+  }
+  const idleLimitMs = () => Math.max(0, Number(setting('idle_prompt_min', 10)) || 0) * 60000;
+  // Only while a report is timed: not on a break, during overhead, with no session, or with a gap dialog open.
+  const idleWatching = () => idleSupported && idleLimitMs() > 0 && !gapPending && !!view && view.status === 'running'
+    && !!view.in_progress && !!view.open_session;
+
+  async function pollIdle() {
+    if (!idleKnown) {
+      if (!idleBusy) {
+        idleBusy = true;
+        await readIdle(); // the server was not reachable at start-up
+        idleBusy = false;
+      }
+      return;
+    }
+    if (!idleWatching()) {
+      idleAway = null;
+      return;
+    }
+    if (idleBusy || Date.now() - lastTick > SLEEP_JUMP_MS) return; // after a sleep, tick() asks about it
+    idleBusy = true;
+    const idle = await readIdle();
+    idleBusy = false;
+    if (idle == null || !idleWatching()) return;
+    const t = now();
+    const le = view.last_event;
+    const leMs = le ? le.ts_ms : 0;
+    if (!idleAway) {
+      // An event also means someone was here, so time away starts at the later of the two.
+      const from = Math.max(t - idle * 1000, leMs);
+      if (t - from >= idleLimitMs()) idleAway = { startMs: from };
+      return;
+    }
+    if (leMs > idleAway.startMs + 5) {
+      idleAway = null; // an event was recorded meanwhile, for example from another tab
+      return;
+    }
+    const lastInput = t - idle * 1000;
+    if (lastInput > idleAway.startMs + 1000) showIdleGap(lastInput);
+  }
+
+  function showIdleGap(backMs) {
+    const startMs = idleAway.startMs;
+    const le = view.last_event;
+    const atEvent = !!le && startMs <= le.ts_ms;
+    showGap({
+      startMs: atEvent ? le.ts_ms : startMs,
+      startIso: atEvent ? le.timestamp : isoLocal(startMs),
+      endMs: Math.max(backMs, atEvent ? le.ts_ms : startMs),
+      kind: 'idle',
+    });
+  }
+
+  // Input in this page while away also means "back". Ask first, and don't let that key or click act
+  // (Enter would finish the report before the gap is recorded).
+  function onInputWhileAway(e) {
+    if (!idleAway || !idleWatching()) return;
+    if (e.type === 'keydown') {
+      e.preventDefault();
+      e.stopPropagation();
+      swallowKeyUp = true; // Space would otherwise "click" the dialog's first button on keyup
+    }
+    showIdleGap(now());
+  }
+  function onKeyUpWhileAway(e) {
+    if (!swallowKeyUp) return;
+    swallowKeyUp = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  // ------------------------------------------------------------------ "Still on break?" check (issue #6)
+  // Once a break passes the set minutes, a banner in the break panel asks whether it is still going on.
+  // It never blocks the page. Its state is kept per break: {key, from, shownMs}. `from` is when the
+  // current interval began (the break start, or the last "Still on break"); `shownMs` is when it appeared.
+  function breakCheckState() {
+    const key = segKey('break');
+    if (!key) return null;
+    const s = lsGet(LS_BREAK_CHECK, null);
+    return s && s.key === key ? s : { key, from: view.open_break.start_ms, shownMs: null };
+  }
+  function snoozeBreakCheck() {
+    const key = segKey('break');
+    if (key) lsSet(LS_BREAK_CHECK, { key, from: now(), shownMs: null });
+  }
+  function updateBreakCheck() {
+    const box = $('break-check');
+    const a = view;
+    const mins = Math.max(0, Number(setting('break_check_min', 5)) || 0);
+    let shown = false;
+    if (a && a.status === 'break' && a.open_break && mins > 0) {
+      const s = breakCheckState();
+      if (s.shownMs == null && !gapPending && now() >= s.from + mins * 60000) {
+        s.shownMs = now();
+        lsSet(LS_BREAK_CHECK, s);
+        if (setting('break_check_tone', false)) softTone();
+      }
+      if (s.shownMs != null) {
+        shown = true;
+        setVal('break-check-text', `Still on break? This appeared at ${clockWithDay(s.shownMs)}.`);
+        $('break-check-appeared').title = `End the break at ${clockWithDay(s.shownMs)}; the time since then counts as report time`;
+      }
+    }
+    if (box.hidden === shown) box.hidden = !shown;
+  }
+  function resolveBreakCheck(choice) {
+    const a = view;
+    if (!a || a.status !== 'break' || !a.open_break) return;
+    const s = breakCheckState();
+    if (choice === 'still') {
+      snoozeBreakCheck();
+      updateBreakCheck();
+    } else if (choice === 'now') {
+      endBreak();
+    } else if (choice === 'appeared' && s.shownMs != null) {
+      // The break can't end before the last recorded event (a label saved during the break, say).
+      const at = Math.min(now(), Math.max(s.shownMs, a.last_event ? a.last_event.ts_ms : 0));
+      endBreak(at);
+      toast(`Break ended at ${clock(at)}. The time since then counts for report #${view.current.index}.`, null, 4000);
+    }
   }
 
   // ------------------------------------------------------------------ audio cue and wake lock
   let audioCtx = null;
   // Browsers allow sound only after a user gesture; call this from one. `force` skips the setting check.
   function ensureAudio(force) {
-    if (force !== true && !setting('audio_cue', false)) return;
+    if (force !== true && !setting('audio_cue', false) && !setting('break_check_tone', false)) return;
     try {
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
     } catch (e) { /* no audio */ }
   }
+  /** One sine note: frequency (Hz), peak gain, length (s), start delay (s). */
+  function playNote(freq, peak, len, delay) {
+    const t = audioCtx.currentTime + (delay || 0);
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t);
+    o.stop(t + len + 0.05);
+  }
   function beep() {
     if (!audioCtx) return;
     try {
-      const t = audioCtx.currentTime;
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.type = 'sine';
-      o.frequency.value = 880;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.25, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
-      o.connect(g).connect(audioCtx.destination);
-      o.start(t);
-      o.stop(t + 0.4);
+      playNote(880, 0.25, 0.35);
+    } catch (e) { /* ignore */ }
+  }
+  // Quieter and lower than the target beep: two falling notes for the "Still on break?" check.
+  function softTone() {
+    if (!audioCtx) return;
+    try {
+      playNote(660, 0.1, 0.5);
+      playNote(523, 0.1, 0.7, 0.25);
     } catch (e) { /* ignore */ }
   }
   function checkCue(a, tcur) {
@@ -1554,7 +1728,9 @@
     const jump = wall - lastTick;
     lastTick = wall;
     if (jump > SLEEP_JUMP_MS && view && view.open_session && !gapPending) {
-      const prev = now() - jump;
+      // If input had already stopped before the sleep, the time away started then. showGap() clears
+      // idleAway, so the idle check doesn't ask about the same gap again.
+      const prev = idleAway && idleAway.startMs < now() - jump ? idleAway.startMs : now() - jump;
       const le = view.last_event;
       const usePrev = !le || prev > le.ts_ms;
       showGap({
@@ -1564,6 +1740,7 @@
       });
     }
     if (wall - lastBeat >= HEARTBEAT_MS) writeHeartbeat();
+    updateBreakCheck();
     renderLive();
   }
 
@@ -1620,10 +1797,20 @@
     f.gap_prompt_s.value = s.gap_prompt_s;
     f.audio_cue.checked = !!s.audio_cue;
     f.wake_lock.checked = !!s.wake_lock;
+    f.idle_prompt_min.value = setting('idle_prompt_min', 10);
+    f.break_check_min.value = setting('break_check_min', 5);
+    f.break_check_tone.checked = !!setting('break_check_tone', false);
+    showIdleSetting();
+    readIdle().then(showIdleSetting); // in case support changed, for example a server restart
     f.theme.value = themeChoice();
     f.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
     $('settings-error').hidden = true;
     $('dlg-settings').showModal();
+  }
+  // The time-away setting only shows where the server can read idle time.
+  function showIdleSetting() {
+    show('idle-field', idleSupported);
+    show('idle-note', idleSupported);
   }
 
   async function saveSettings(ev) {
@@ -1656,6 +1843,12 @@
     if (!(over > 0 && over <= 5)) bad(f.over_ratio, 'Over ratio must be between 0 and 5.');
     if (warn > 0 && over > 0 && warn > over) bad(f.warn_ratio, 'Warning ratio cannot exceed the over ratio.');
     if (!(Number.isInteger(gap) && gap >= 5)) bad(f.gap_prompt_s, 'Gap prompt must be a whole number of seconds (at least 5).');
+    const idleOn = !$('idle-field').hidden;
+    const idleMin = Number(f.idle_prompt_min.value);
+    const breakMin = Number(f.break_check_min.value);
+    const wholeMin = (v) => f[v].value.trim() !== '' && Number.isInteger(Number(f[v].value)) && Number(f[v].value) >= 0;
+    if (idleOn && !wholeMin('idle_prompt_min')) bad(f.idle_prompt_min, 'Time away must be a whole number of minutes (0 turns it off).');
+    if (!wholeMin('break_check_min')) bad(f.break_check_min, 'Break check must be a whole number of minutes (0 turns it off).');
     const errEl = $('settings-error');
     if (errs.length) {
       errEl.textContent = errs.join(' ');
@@ -1669,6 +1862,9 @@
     if (gap !== s.gap_prompt_s) ui.gap_prompt_s = gap;
     if (f.audio_cue.checked !== !!s.audio_cue) ui.audio_cue = f.audio_cue.checked;
     if (f.wake_lock.checked !== !!s.wake_lock) ui.wake_lock = f.wake_lock.checked;
+    if (idleOn && idleMin !== setting('idle_prompt_min', 10)) ui.idle_prompt_min = idleMin;
+    if (breakMin !== setting('break_check_min', 5)) ui.break_check_min = breakMin;
+    if (f.break_check_tone.checked !== !!setting('break_check_tone', false)) ui.break_check_tone = f.break_check_tone.checked;
     if (Object.keys(ui).length) {
       try {
         const r = await apiPost('/api/settings', ui);
@@ -1684,7 +1880,7 @@
         return;
       }
       if (server && server.settings) Object.assign(server.settings, ui); // don't wait for the next poll
-      if (ui.audio_cue) ensureAudio(true);
+      if (ui.audio_cue || ui.break_check_tone) ensureAudio(true);
     }
     if (Object.keys(param).length) sendEvent('PARAM_CHANGED', param);
     const theme = f.theme.value || 'system';
@@ -1853,10 +2049,15 @@
   }
 
   function bind() {
+    // Capture phase: these run before onKeyDown and the click handlers, and can stop them.
+    document.addEventListener('keydown', onInputWhileAway, true);
+    document.addEventListener('keyup', onKeyUpWhileAway, true);
+    document.addEventListener('pointerdown', onInputWhileAway, true);
     document.addEventListener('keydown', onKeyDown);
     // Browsers allow sound only after a user gesture, so unlock audio on clicks and taps as well as keys.
     document.addEventListener('pointerdown', () => ensureAudio(), true);
     $('btn-test-beep').addEventListener('click', () => { ensureAudio(true); beep(); });
+    $('btn-test-tone').addEventListener('click', () => { ensureAudio(true); softTone(); });
     document.addEventListener('keyup', onKeyUp);
     document.addEventListener('pointerdown', ensureAudio);
 
@@ -1935,10 +2136,11 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check]');
       if (!el) return;
       if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
+      if (el.dataset.breakCheck) return resolveBreakCheck(el.dataset.breakCheck);
       if (el.hasAttribute('data-close')) return el.closest('dialog').close();
       if (el.dataset.complete) {
         $('dlg-complete').close();
@@ -1995,6 +2197,7 @@
         tick();
         updateWakeLock();
         if (!queue.length) refreshState();
+        pollIdle(); // coming back to this tab is input too
       }
     });
     window.addEventListener('pagehide', writeHeartbeat);
@@ -2055,6 +2258,8 @@
     lastTick = Date.now();
     setInterval(tick, 250);
     setInterval(() => { if (!queue.length && !flushing && document.visibilityState === 'visible') refreshState(); }, POLL_MS);
+    readIdle(); // is idle time available here?
+    setInterval(pollIdle, IDLE_POLL_MS); // asks the server only while a report is timed
   }
 
   init();
