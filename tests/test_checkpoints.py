@@ -6,7 +6,7 @@ import unittest
 
 from pacemark.engine import (
     ASSIGNMENT_CREATED, BREAK_END, BREAK_START, CHECKPOINT_REACHED, CHECKPOINT_UNDONE, PARAM_CHANGED,
-    REPORT_EXCLUDED, REPORT_FINISHED, REPORT_PICKED_UP, REPORT_SET_ASIDE, REPORT_UNDONE, SESSION_START,
+    REPORT_FINISHED, REPORT_PICKED_UP, REPORT_SET_ASIDE, REPORT_UNDONE, SESSION_START,
     Assignment, EventError, checkpoint_summary, checkpoint_times, parse_checkpoints, summary_stats,
 )
 from pacemark.summary import generate
@@ -202,8 +202,6 @@ class Data(unittest.TestCase):
         log = started(plan=["A", "B"], target_s=600)  # 300 s each
         log.wait(200).add(CHECKPOINT_REACHED).wait(300).add(REPORT_FINISHED)
         log.wait(400).add(CHECKPOINT_REACHED).wait(300).add(REPORT_FINISHED)
-        log.wait(100).add(CHECKPOINT_REACHED).wait(100).add(REPORT_FINISHED)
-        log.add(REPORT_EXCLUDED, report_index=3, excluded=True)
         s = checkpoint_summary(log.replay().reports)
         self.assertEqual(s["reports"], 2)
         a, b = s["rows"]

@@ -16,6 +16,7 @@
   const LS_LABEL = 'gpt.labelDraft';
   const LS_BREAK = 'gpt.breakDraft';
   const LS_OVERHEAD = 'gpt.overheadDraft';
+  const LS_BREAK_CHECK = 'gpt.breakCheck';
   const LS_THEME = 'pm.theme'; // also read by the inline script in index.html <head>
   // Timer ring of blocks in a 120-unit viewBox: block centres sit on r = 52, each 6.5 units deep.
   const RING_R = 52;
@@ -29,6 +30,7 @@
   const HEARTBEAT_MS = 5000;
   const RETRY_MS = 3000;
   const POLL_MS = 20000;
+  const IDLE_POLL_MS = 5000;
   const FINISH_GUARD_MS = 350;
 
   const $ = (id) => document.getElementById(id);
@@ -211,7 +213,10 @@
   function liveOf(a, t) {
     const c = a.current;
     const tcur = c.active_s_at_mark + (c.mark_ms != null ? Math.max(0, (t - c.mark_ms) / 1000) : 0);
-    const wall = a.closed.wall_s + (a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : 0);
+    // The open session's wall time leaves out breaks removed without marking time.
+    const openWall = a.open_session
+      ? Math.max(0, (t - a.open_session.start_ms) / 1000 - (a.open_session.removed_s || 0)) : 0;
+    const wall = a.closed.wall_s + openWall;
     const breakCur = a.open_break ? Math.max(0, (t - a.open_break.start_ms) / 1000) : 0;
     const brk = a.closed.break_s + breakCur;
     const ohCur = a.open_overhead ? Math.max(0, (t - a.open_overhead.start_ms) / 1000) : 0;
@@ -224,7 +229,7 @@
     const balance = a.balance_completed_s + (a.balance_aside_s || 0) - (a.in_progress ? over : 0);
     const remaining = Math.max(0, a.remaining);
     const projLeft = Math.max(0, remaining * a.pace_s - asideActive - (a.in_progress ? tcur : 0));
-    const sessWall = a.open_session ? Math.max(0, (t - a.open_session.start_ms) / 1000) : a.stats.session_wall_closed_s;
+    const sessWall = a.open_session ? openWall : a.stats.session_wall_closed_s;
     const sessBreak = a.stats.session_break_s + breakCur;
     const sessOverhead = a.stats.session_overhead_s + ohCur;
     return {
@@ -275,7 +280,6 @@
     a.graded -= 1;
     a.closed.active_finished_s -= r.active_s;
     a.balance_completed_s -= r.target_s - r.active_s;
-    if (r.excluded) a.excluded -= 1;
     moveBreakTime(a, r, 1);
     recomputeRemaining(a);
   }
@@ -335,13 +339,19 @@
       }
       a.open_overhead = null;
     };
-    const endSession = () => {
+    const endSession = (end) => {
       if (a.status === 'running') a.current.active_s_at_mark = tcurAt();
       if (a.status === 'break') closeBreak();
       if (a.status === 'overhead') closeOverhead();
-      const w = Math.max(0, (t - a.open_session.start_ms) / 1000);
+      const at = end == null ? t : end;
+      const w = Math.max(0, (at - a.open_session.start_ms) / 1000 - (a.open_session.removed_s || 0));
       a.closed.wall_s += w;
       a.stats.session_wall_closed_s = w;
+      const row = a.sessions.find((s) => s.id === a.open_session.id);
+      if (row) {
+        row.end_ts = isoLocal(at);
+        row.wall_s = iround(w);
+      }
       a.open_session = null;
       a.current.mark_ms = null;
       a.status = 'idle';
@@ -371,11 +381,63 @@
         a.current.mark_ms = null;
         a.status = 'break';
         a.current.untouched_ok = false;
-        const idx = a.breaks.length + 1;
+        const idx = a.breaks.length + (a.removed_breaks || []).length + 1; // a removed break keeps its number
         a.open_break = { index: idx, start_ms: t, reason: '', note: '', during_report_index: a.current.index };
         a.closed.break_count += 1;
         a.breaks.push({ break_index: idx, session_id: a.open_session ? a.open_session.id : 0, start_ts: isoLocal(t),
-          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break' });
+          end_ts: '', duration_s: '', during_report_index: a.current.index, reason: '', note: '', kind: 'break',
+          can_mark: !!a.in_progress });
+        break;
+      }
+      case 'BREAK_REMOVED': {
+        // As the engine's _break_removed. "none" takes the time out of the session's wall time;
+        // "report" counts it as active time on the report the break interrupted.
+        const i = a.breaks.findIndex((x) => x.break_index === p.break_index);
+        if (i < 0) return;
+        const row = a.breaks[i];
+        if (row.end_ts === '' || row.end_ts == null) {
+          // The open break: end the session when it started. The break has no length, so nothing to close.
+          if (p.count_as !== 'none' || a.status !== 'break' || !a.open_break || !a.open_session) return;
+          const start = a.open_break.start_ms;
+          a.open_break = null;
+          a.status = 'idle';
+          endSession(start);
+        } else {
+          const d = Number(row.duration_s) || 0;
+          const sameSession = a.stats && row.session_id === a.stats.session_id;
+          if (p.count_as === 'none') {
+            if (a.open_session && a.open_session.id === row.session_id) {
+              a.open_session.removed_s = (a.open_session.removed_s || 0) + d;
+            } else {
+              const s = a.sessions.find((x) => x.id === row.session_id);
+              if (s && s.wall_s != null) s.wall_s -= d;
+              a.closed.wall_s -= d;
+              if (sameSession) a.stats.session_wall_closed_s -= d;
+            }
+          } else if (p.count_as === 'report' && row.can_mark) {
+            const k = row.during_report_index;
+            const entry = a.aside.find((x) => x.index === k);
+            const r = a.reports.find((x) => x.report_index === k);
+            if (a.current.index === k && a.in_progress) {
+              a.current.active_s_at_mark += d;
+            } else if (entry) {
+              a.balance_aside_s += Math.max(0, entry.active_s - a.target_s) - Math.max(0, entry.active_s + d - a.target_s);
+              entry.active_s += d;
+              a.closed.aside_active_s += d;
+            } else if (r) {
+              r.active_s += d;
+              r.deviation_s = r.active_s - r.target_s;
+              r.deviation_pct = Math.round((10000 * r.deviation_s) / r.target_s) / 100;
+              a.closed.active_finished_s += d;
+              a.balance_completed_s -= d;
+            } else return;
+          } else return;
+          a.closed.break_s -= d;
+          if (sameSession) a.stats.session_break_s -= d;
+        }
+        a.breaks.splice(i, 1);
+        a.closed.break_count -= 1;
+        (a.removed_breaks = a.removed_breaks || []).push(Object.assign({}, row, { count_as: p.count_as }));
         break;
       }
       case 'OVERHEAD_START': {
@@ -412,7 +474,7 @@
           assignment_id: a.id, session_id: a.open_session ? a.open_session.id : 0, report_index: c.index,
           label: label || String(c.index), start_ts: '', finish_ts: isoLocal(t), active_s: act, break_s_within: 0,
           target_s: a.target_s, deviation_s: act - a.target_s,
-          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100, excluded: false,
+          deviation_pct: Math.round((10000 * (act - a.target_s)) / a.target_s) / 100,
           plan: c.plan || [], splits: c.splits || [], split_ts_ms: c.split_ts_ms || [],
         });
         a.graded += 1;
@@ -465,7 +527,6 @@
           a.graded -= 1;
           a.closed.active_finished_s -= last.active_s;
           a.balance_completed_s -= last.target_s - last.active_s;
-          if (last.excluded) a.excluded -= 1;
         }
         recomputeRemaining(a);
         break;
@@ -511,13 +572,31 @@
         recomputeRemaining(a);
         break;
       }
-      case 'REPORT_EXCLUDED': {
-        const r = a.reports.find((x) => x.report_index === p.report_index);
-        if (!r) return;
-        r.excluded = p.excluded == null ? !r.excluded : !!p.excluded;
-        a.excluded = a.reports.filter((x) => x.excluded).length;
+      case 'REPORT_TIME_ADJUSTED': {
+        // As the engine: removed time counts as break time; added time is kept apart, as it is not in the wall-clock time.
+        if ((a.status !== 'running' && a.status !== 'break') || !a.in_progress || p.report_index !== a.current.index) return;
+        const v = Number(p.elapsed_s);
+        if (!Number.isInteger(v) || v < 0) return;
+        const c = a.current;
+        const old = tcurAt();
+        if (old > v) {
+          a.closed.break_s += old - v;
+          a.stats.session_break_s += old - v;
+        } else {
+          a.closed.added_s = (a.closed.added_s || 0) + (v - old);
+        }
+        c.active_s_at_mark = v;
+        if (c.mark_ms != null) c.mark_ms = t;
+        c.picked_active_s = Math.min(c.picked_active_s, v);
+        c.untouched_ok = false;
+        (a.adjustments = a.adjustments || []).push({
+          ts: isoLocal(t), report_index: c.index, session_id: a.open_session ? a.open_session.id : 0,
+          old_s: iround(old), new_s: v, change_s: v - iround(old),
+        });
         break;
       }
+      case 'REPORT_EXCLUDED': // The exclude feature was removed; the event is kept so old events logs still load.
+        break;
       case 'REPORT_LABELED': {
         const label = String(p.label || '').trim();
         if (p.report_index === 'current' || p.report_index == null) {
@@ -556,6 +635,7 @@
   function normalize(a) {
     if (!a) return a;
     if (!a.overhead) a.overhead = [];
+    if (!a.removed_breaks) a.removed_breaks = [];
     if (a.open_overhead === undefined) a.open_overhead = null;
     if (a.closed.overhead_s == null) a.closed.overhead_s = 0;
     if (a.closed.overhead_count == null) a.closed.overhead_count = 0;
@@ -678,9 +758,10 @@
     }
   }
 
-  function sendEvent(type, payload) {
+  /** Queue an event at `ts` (epoch ms), or now. A past `ts` must not be before the last event. */
+  function sendEvent(type, payload, ts) {
     if (!view) return null;
-    const ev = { assignment_id: view.id, event_type: type, payload: payload || {}, ts_ms: now(), uid: uuid() };
+    const ev = { assignment_id: view.id, event_type: type, payload: payload || {}, ts_ms: ts == null ? now() : ts, uid: uuid() };
     queue.push(ev);
     saveQueue();
     applyOptimistic(view, ev);
@@ -763,14 +844,18 @@
       lsSet(LS_BREAK, null);
       sendEvent('BREAK_START');
     } else if (a.status === 'break') {
-      const d = breakDraft();
-      const payload = {};
-      if (d.reason) payload.reason = d.reason;
-      const note = draftNote(d);
-      if (note) payload.note = note;
-      sendEvent('BREAK_END', payload);
-      lsSet(LS_BREAK, null);
+      endBreak();
     }
+  }
+  /** End the break at `ts` (epoch ms), or now, with the reason and note picked in the break panel. */
+  function endBreak(ts) {
+    const d = breakDraft();
+    const payload = {};
+    if (d.reason) payload.reason = d.reason;
+    const note = draftNote(d);
+    if (note) payload.note = note;
+    sendEvent('BREAK_END', payload, ts);
+    lsSet(LS_BREAK, null);
   }
   function doOverheadToggle() {
     const a = view;
@@ -865,20 +950,79 @@
     sendEvent('REPORT_UNDONE');
     toast(`Undid report #${view.current.index}`);
   }
-  function doToggleExclude(idx) {
-    const a = view;
-    if (!a || a.status === 'completed' || !a.reports.length) return;
-    const r = idx == null ? a.reports[a.reports.length - 1] : a.reports.find((x) => x.report_index === idx);
-    if (!r) return;
-    const exclude = !r.excluded;
-    sendEvent('REPORT_EXCLUDED', { report_index: r.report_index, excluded: exclude });
-    toast(`Report #${r.report_index} ${exclude ? 'excluded from statistics' : 'included again'}`);
-  }
   function doEndSession() {
     if (view && view.open_session) {
       sendEvent('SESSION_END');
       toast('Session ended. Timing resumes with Start session.');
     }
+  }
+
+  // ------------------------------------------------------------------ correcting the current report's elapsed time
+  // Clicking the timer swaps it for a text field. Enter saves a REPORT_TIME_ADJUSTED event; Esc or leaving the field
+  // cancels. The timer keeps running while the field is open.
+  let timeEdit = null; // { index, text } while the field is open
+  const canEditTime = (a) => !!a && (a.status === 'running' || a.status === 'break') && !!a.in_progress;
+  const mss = (sec) => {
+    const s = Math.max(0, Math.floor(sec + 1e-6));
+    return `${Math.floor(s / 60)}:${p2(s % 60)}`;
+  };
+
+  // Past "mm:ss" the field uses a smaller size, as the timer does, so the text stays inside the ring.
+  function fitTimeEdit() {
+    const inp = $('cur-timer-edit');
+    inp.classList.toggle('edit-long', inp.value.length > 5);
+  }
+
+  function openTimeEdit(fromMini) {
+    const a = view;
+    if (!canEditTime(a) || screen !== 'tracker') return;
+    const inp = $('cur-timer-edit');
+    if (!timeEdit) {
+      timeEdit = { index: a.current.index, text: mss(liveOf(a, now()).tcur) };
+      inp.value = timeEdit.text;
+      inp.removeAttribute('aria-invalid');
+      fitTimeEdit();
+    }
+    renderTracker();
+    if (fromMini === true) {
+      // The field is on the card; bring the card into view first.
+      $('cur-ring').scrollIntoView({ block: 'center' });
+      inp.focus({ preventScroll: true });
+    } else {
+      inp.focus();
+    }
+    inp.select();
+  }
+  function closeTimeEdit() {
+    if (!timeEdit) return;
+    timeEdit = null;
+    const inp = $('cur-timer-edit');
+    if (document.activeElement === inp) inp.blur();
+    if (view && screen === 'tracker') renderTracker();
+  }
+  function saveTimeEdit() {
+    const ed = timeEdit;
+    if (!ed) return;
+    const inp = $('cur-timer-edit');
+    const text = inp.value.trim();
+    const secs = text === ed.text ? null : parseDuration(text); // null: unchanged
+    if (secs !== null && !Number.isFinite(secs)) {
+      inp.setAttribute('aria-invalid', 'true');
+      toast('Enter the elapsed time as m:ss, for example 7:30.', 'error');
+      return;
+    }
+    const a = view;
+    closeTimeEdit();
+    if (secs === null) return;
+    if (!canEditTime(a) || a.current.index !== ed.index) {
+      toast('The elapsed time can be corrected only while a report is timed or paused.');
+      return;
+    }
+    const before = liveOf(a, now()).tcur;
+    sendEvent('REPORT_TIME_ADJUSTED', { report_index: ed.index, elapsed_s: secs });
+    const d = secs - before;
+    toast(`Report #${ed.index} set to ${hms(secs)}`
+      + (d <= -1 ? `: ${hms(-d)} removed, counted as break time.` : d >= 1 ? `: ${hms(d)} added.` : '.'), null, 4000);
   }
 
   // ------------------------------------------------------------------ break and overhead drafts, with the reason picked while open
@@ -1000,30 +1144,47 @@
     showGap({ startMs: a.last_event.ts_ms, startIso: a.last_event.timestamp, kind: 'closed' });
   }
 
+  /**
+   * Ask how to count a gap. `info`: {startMs, startIso, kind: 'closed' | 'sleep' | 'idle', endMs?}.
+   * With `endMs` (an idle gap ends when input resumed), the answer is recorded at that time, so the
+   * time between coming back and answering stays report time.
+   */
   function showGap(info) {
     const a = view;
     if (!a || gapPending) return;
     gapPending = info;
+    idleAway = null; // one prompt per gap: this one covers any idle time too
     const dlg = $('dlg-gap');
-    const dur = hms((now() - info.startMs) / 1000, true);
+    const dur = hms(((info.endMs != null ? info.endMs : now()) - info.startMs) / 1000, true);
     const at = clockWithDay(info.startMs);
     const k = a.current.index;
     const st = a.status;
     const lead = info.kind === 'sleep'
       ? `The computer appears to have slept, or the page was suspended, for <strong>${dur}</strong> (since ${at}).`
-      : `The tracker was closed for <strong>${dur}</strong> (since the last event at ${at}).`;
+      : info.kind === 'idle'
+        ? `Away for <strong>${dur}</strong> since ${at}: no keyboard or mouse input until ${clockWithDay(info.endMs)}.`
+        : `The tracker was closed for <strong>${dur}</strong> (since the last event at ${at}).`;
     const where = st === 'break' ? 'You were on a break.'
       : st === 'overhead' ? 'You were doing overhead work.' : `Report #${k} was being timed.`;
     $('gap-text').innerHTML = `${lead} ${where} How should this gap be counted?`;
     const stopped = ['session_end', 'I stopped', `End the session at ${at}; the gap is not counted`];
     let opts;
-    if (st === 'break') {
+    if (st === 'break' && a.open_break) {
+      // A long gap during a break: the break may have been left open by mistake, for example overnight.
+      const since = clockWithDay(a.open_break.start_ms);
+      const long = hms((now() - a.open_break.start_ms) / 1000, true);
+      $('gap-text').innerHTML = `${lead} You've been on a break since ${esc(since)} (<strong>${long}</strong>). `
+        + 'Keep it as a break, or end the session when the break started?';
       opts = [
+        ['break', 'Keep it as a break', 'Keep counting it as break time'],
+        ['remove-break', `End the session at ${since}`, 'Remove the break; its time is not counted'],
         ['active', 'I was grading again', `End the break at ${at}; count the rest as active time on report #${k}`],
         ['overhead', 'I was doing overhead work', `End the break at ${at}; record the rest as overhead`],
-        ['break', 'Still on break', 'Keep counting it as break time'],
-        stopped,
       ];
+      // "I stopped" differs from ending at the break's start only when the break was already running before the gap.
+      if (info.startMs - a.open_break.start_ms >= 1000) {
+        opts.push(['session_end', 'I stopped', `End the session at ${at}; keep the break until then`]);
+      }
     } else if (st === 'overhead') {
       opts = [
         ['overhead', 'Still on overhead', 'Keep counting it as overhead'],
@@ -1049,36 +1210,202 @@
     if (!info) return;
     gapPending = null;
     $('dlg-gap').close();
-    if (view && view.open_session) {
-      sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso });
+    if (cls === 'remove-break') {
+      const ob = view && view.status === 'break' && view.open_break;
+      if (ob) {
+        sendEvent('BREAK_REMOVED', { break_index: ob.index, count_as: 'none' });
+        lsSet(LS_BREAK, null);
+        toast(`Session ended at ${clockWithDay(ob.start_ms)}. The break is removed and not counted.`, null, 4000);
+      }
+    } else if (view && view.open_session) {
+      // A break that goes on was just answered for, so the break check waits a full interval again.
+      if (view.status === 'break') snoozeBreakCheck();
+      sendEvent('GAP_CLASSIFIED', { classification: cls, gap_start: info.startIso }, info.endMs);
     }
     writeHeartbeat();
+  }
+
+  // ------------------------------------------------------------------ time away from the computer (issue #6)
+  // The server reads how long the computer has had no keyboard or mouse input, in any app. While a report
+  // is timed, the page checks it every few seconds. Once it passes the set minutes, the time away is taken to
+  // start at the last input; nothing changes on screen. When input resumes, the gap dialog asks how to count it.
+  // setInterval keeps running while the tab is in the background (browsers slow it to about once a minute
+  // there), which is the point: marking usually happens in another app.
+  let idleSupported = false; // the server can read idle time (not in the demo, nor on Linux)
+  let idleKnown = false;     // the server has answered at least once
+  let idleAway = null;       // {startMs} once input has stopped for longer than the threshold
+  let idleBusy = false;
+  let swallowKeyUp = false;
+
+  async function readIdle() {
+    try {
+      const res = await fetch('/api/idle', { cache: 'no-store' });
+      const body = await res.json().catch(() => ({}));
+      idleKnown = true;
+      // Once supported, one failed reading doesn't turn the check off; it is skipped instead.
+      idleSupported = res.ok && (!!body.supported || idleSupported);
+      return res.ok && typeof body.idle_s === 'number' ? body.idle_s : null;
+    } catch (e) {
+      return null; // server not reachable: keep the last answer about support
+    }
+  }
+  const idleLimitMs = () => Math.max(0, Number(setting('idle_prompt_min', 10)) || 0) * 60000;
+  // Only while a report is timed: not on a break, during overhead, with no session, or with a gap dialog open.
+  const idleWatching = () => idleSupported && idleLimitMs() > 0 && !gapPending && !!view && view.status === 'running'
+    && !!view.in_progress && !!view.open_session;
+
+  async function pollIdle() {
+    if (!idleKnown) {
+      if (!idleBusy) {
+        idleBusy = true;
+        await readIdle(); // the server was not reachable at start-up
+        idleBusy = false;
+      }
+      return;
+    }
+    if (!idleWatching()) {
+      idleAway = null;
+      return;
+    }
+    if (idleBusy || Date.now() - lastTick > SLEEP_JUMP_MS) return; // after a sleep, tick() asks about it
+    idleBusy = true;
+    const idle = await readIdle();
+    idleBusy = false;
+    if (idle == null || !idleWatching()) return;
+    const t = now();
+    const le = view.last_event;
+    const leMs = le ? le.ts_ms : 0;
+    if (!idleAway) {
+      // An event also means someone was here, so time away starts at the later of the two.
+      const from = Math.max(t - idle * 1000, leMs);
+      if (t - from >= idleLimitMs()) idleAway = { startMs: from };
+      return;
+    }
+    if (leMs > idleAway.startMs + 5) {
+      idleAway = null; // an event was recorded meanwhile, for example from another tab
+      return;
+    }
+    const lastInput = t - idle * 1000;
+    if (lastInput > idleAway.startMs + 1000) showIdleGap(lastInput);
+  }
+
+  function showIdleGap(backMs) {
+    const startMs = idleAway.startMs;
+    const le = view.last_event;
+    const atEvent = !!le && startMs <= le.ts_ms;
+    showGap({
+      startMs: atEvent ? le.ts_ms : startMs,
+      startIso: atEvent ? le.timestamp : isoLocal(startMs),
+      endMs: Math.max(backMs, atEvent ? le.ts_ms : startMs),
+      kind: 'idle',
+    });
+  }
+
+  // Input in this page while away also means "back". Ask first, and don't let that key or click act
+  // (Enter would finish the report before the gap is recorded).
+  function onInputWhileAway(e) {
+    if (!idleAway || !idleWatching()) return;
+    if (e.type === 'keydown') {
+      e.preventDefault();
+      e.stopPropagation();
+      swallowKeyUp = true; // Space would otherwise "click" the dialog's first button on keyup
+    }
+    showIdleGap(now());
+  }
+  function onKeyUpWhileAway(e) {
+    if (!swallowKeyUp) return;
+    swallowKeyUp = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  // ------------------------------------------------------------------ "Still on break?" check (issue #6)
+  // Once a break passes the set minutes, a banner in the break panel asks whether it is still going on.
+  // It never blocks the page. Its state is kept per break: {key, from, shownMs}. `from` is when the
+  // current interval began (the break start, or the last "Still on break"); `shownMs` is when it appeared.
+  function breakCheckState() {
+    const key = segKey('break');
+    if (!key) return null;
+    const s = lsGet(LS_BREAK_CHECK, null);
+    return s && s.key === key ? s : { key, from: view.open_break.start_ms, shownMs: null };
+  }
+  function snoozeBreakCheck() {
+    const key = segKey('break');
+    if (key) lsSet(LS_BREAK_CHECK, { key, from: now(), shownMs: null });
+  }
+  function updateBreakCheck() {
+    const box = $('break-check');
+    const a = view;
+    const mins = Math.max(0, Number(setting('break_check_min', 5)) || 0);
+    let shown = false;
+    if (a && a.status === 'break' && a.open_break && mins > 0) {
+      const s = breakCheckState();
+      if (s.shownMs == null && !gapPending && now() >= s.from + mins * 60000) {
+        s.shownMs = now();
+        lsSet(LS_BREAK_CHECK, s);
+        if (setting('break_check_tone', false)) softTone();
+      }
+      if (s.shownMs != null) {
+        shown = true;
+        setVal('break-check-text', `Still on break? This appeared at ${clockWithDay(s.shownMs)}.`);
+        $('break-check-appeared').title = `End the break at ${clockWithDay(s.shownMs)}; the time since then counts as report time`;
+      }
+    }
+    if (box.hidden === shown) box.hidden = !shown;
+  }
+  function resolveBreakCheck(choice) {
+    const a = view;
+    if (!a || a.status !== 'break' || !a.open_break) return;
+    const s = breakCheckState();
+    if (choice === 'still') {
+      snoozeBreakCheck();
+      updateBreakCheck();
+    } else if (choice === 'now') {
+      endBreak();
+    } else if (choice === 'appeared' && s.shownMs != null) {
+      // The break can't end before the last recorded event (a label saved during the break, say).
+      const at = Math.min(now(), Math.max(s.shownMs, a.last_event ? a.last_event.ts_ms : 0));
+      endBreak(at);
+      toast(`Break ended at ${clock(at)}. The time since then counts for report #${view.current.index}.`, null, 4000);
+    }
   }
 
   // ------------------------------------------------------------------ audio cue and wake lock
   let audioCtx = null;
   // Browsers allow sound only after a user gesture; call this from one. `force` skips the setting check.
   function ensureAudio(force) {
-    if (force !== true && !setting('audio_cue', false)) return;
+    if (force !== true && !setting('audio_cue', false) && !setting('break_check_tone', false)) return;
     try {
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
     } catch (e) { /* no audio */ }
   }
+  /** One sine note: frequency (Hz), peak gain, length (s), start delay (s). */
+  function playNote(freq, peak, len, delay) {
+    const t = audioCtx.currentTime + (delay || 0);
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t);
+    o.stop(t + len + 0.05);
+  }
   function beep() {
     if (!audioCtx) return;
     try {
-      const t = audioCtx.currentTime;
-      const o = audioCtx.createOscillator();
-      const g = audioCtx.createGain();
-      o.type = 'sine';
-      o.frequency.value = 880;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.25, t + 0.015);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
-      o.connect(g).connect(audioCtx.destination);
-      o.start(t);
-      o.stop(t + 0.4);
+      playNote(880, 0.25, 0.35);
+    } catch (e) { /* ignore */ }
+  }
+  // Quieter and lower than the target beep: two falling notes for the "Still on break?" check.
+  function softTone() {
+    if (!audioCtx) return;
+    try {
+      playNote(660, 0.1, 0.5);
+      playNote(523, 0.1, 0.7, 0.25);
     } catch (e) { /* ignore */ }
   }
   function checkCue(a, tcur) {
@@ -1180,7 +1507,7 @@
       return `<div class="assign-row">
         <div class="a-main">
           <div class="a-name">${esc(r.name)}</div>
-          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded${r.n_excluded ? ` (${r.n_excluded} excluded)` : ''} · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
+          <div class="a-meta">${r.course ? esc(r.course) + ' · ' : ''}${r.n_graded} graded · active ${hms(r.active_s)}${ovhMeta(r)} · ${dev} · completed ${esc(dateOf(r.completed_ts))}</div>
           ${sumErr[id] ? `<div class="a-meta neg">Summary failed: ${esc(sumErr[id])}</div>` : ''}
         </div>
         <div class="a-links">
@@ -1221,7 +1548,29 @@
     asideBtn.title = asideBtn.disabled ? 'No other report left to start' : 'Keep this report\'s time and start the next one';
     renderAside(a);
     show('completed-panel', completed);
-    show('cur-timer', !completed);
+    // The elapsed-time field closes when the report it was opened for is no longer timed or paused.
+    const editable = canEditTime(a);
+    if (timeEdit && (!editable || a.current.index !== timeEdit.index)) {
+      timeEdit = null;
+      if (document.activeElement === $('cur-timer-edit')) $('cur-timer-edit').blur();
+    }
+    show('cur-timer', !completed && !timeEdit);
+    show('cur-timer-edit', !!timeEdit);
+    show('cur-of', !timeEdit);
+    show('cur-timer-hint', !!timeEdit);
+    for (const id of ['cur-timer', 'mini-timer']) {
+      const el = $(id);
+      el.classList.toggle('is-editable', editable);
+      el.title = editable ? 'Click to correct the elapsed time' : '';
+    }
+    const curTimer = $('cur-timer');
+    if (editable) {
+      curTimer.tabIndex = 0;
+      curTimer.setAttribute('role', 'button');
+    } else {
+      curTimer.removeAttribute('tabindex');
+      curTimer.removeAttribute('role');
+    }
     show('cur-sub', !completed);
     $('cur-ring').hidden = completed;
 
@@ -1249,9 +1598,6 @@
     const undoPart = !completed && lastIsCheckpoint(a);
     $('btn-undo').disabled = completed || !(undoPart || a.reports.length || (a.discarded || []).length);
     $('btn-undo').textContent = undoPart ? 'Undo last part' : 'Undo last finish';
-    $('btn-exclude').disabled = completed || !a.reports.length;
-    const last = a.reports[a.reports.length - 1];
-    $('btn-exclude').textContent = last && last.excluded ? 'Include last' : 'Exclude last';
     $('btn-end').disabled = !a.open_session;
     $('btn-complete').disabled = completed;
 
@@ -1278,6 +1624,7 @@
     if (completed) renderCompleted(a);
     updateMini();
     renderMarks(a);
+    if ($('dlg-trend').open) renderTrend(a);
     renderReports(a);
     renderBreaks(a);
     renderExportMenu(a);
@@ -1287,7 +1634,7 @@
     const id = a.id;
     const dev = a.stats.assignment;
     $('completed-panel').innerHTML = `
-      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded${a.excluded ? ` (${a.excluded} excluded)` : ''} ·
+      <div class="current-sub"><strong>${a.graded}</strong> of ${a.n_total} reports graded ·
         active <strong>${hms(a.closed.active_finished_s)}</strong> ·
         ${a.closed.overhead_s ? `overhead <strong>${hms(a.closed.overhead_s)}</strong> ·
         on task <strong>${hms(a.closed.active_finished_s + a.closed.overhead_s)}</strong> ·` : ''}
@@ -1307,6 +1654,7 @@
 
   const CHECK = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.5 3.5L13 4.5"/></svg>';
   const PENCIL = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M11.5 2.5l2 2L5 13H3v-2z"/><path d="M10 4l2 2"/></svg>';
+  const TRASH = '<svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5h11"/><path d="M6 4.5V3h4v1.5"/><path d="M4 4.5l.7 8.5h6.6l.7-8.5"/><path d="M6.8 7v4M9.2 7v4"/></svg>';
 
   function renderReports(a) {
     const body = $('reports-body');
@@ -1320,20 +1668,20 @@
       body.innerHTML = '<tr><td colspan="5" class="empty">No finished reports yet</td></tr>';
       return;
     }
+    const scale = devScale(rows);
     body.innerHTML = rows.map((r) => {
       const hasLabel = r.label && r.label !== String(r.report_index);
       const devCls = r.deviation_s > 0 ? 'neg' : r.deviation_s < 0 ? 'pos' : '';
       const labelCell = editingIdx === r.report_index
         ? `<input type="text" data-edit="${r.report_index}" maxlength="120" value="${esc(hasLabel ? r.label : '')}" aria-label="Label for report ${r.report_index}">`
-        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}${r.excluded ? '<span class="tag">excluded</span>' : ''}`;
-      return `<tr class="${r.excluded ? 'excluded' : ''}">
+        : `${hasLabel ? esc(r.label) : '<span class="muted">—</span>'}`;
+      return `<tr>
         <td>${r.report_index}</td>
         <td class="lbl" title="${esc(hasLabel ? r.label : '')}">${labelCell}</td>
         <td class="num">${hms(r.active_s)}</td>
-        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r)}</td>
+        <td class="num ${devCls}">${hmsSigned(r.deviation_s)}${devBar(r, scale)}</td>
         <td class="act">${ro ? '' : `
-          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>
-          <button type="button" class="icon-btn" data-exclude="${r.report_index}" aria-pressed="${r.excluded}" title="Toggle exclude from statistics">${r.excluded ? 'Include' : 'Exclude'}</button>`}
+          <button type="button" class="icon-btn" data-label-edit="${r.report_index}" aria-label="Edit label of report ${r.report_index}" title="Edit label">${PENCIL}</button>`}
         </td>
       </tr>`;
     }).join('');
@@ -1347,10 +1695,18 @@
     }
   }
 
-  // A small bar centred on the target: left and green when under, right and red when over.
-  function devBar(r) {
-    const T = r.target_s || 1;
-    const w = Math.min(50, (Math.abs(r.deviation_s) / (0.3 * T)) * 50);
+  // A small bar centred on the target: left and green when under, right and red when over. It is full at 30 % of
+  // the target. When more than one shown row would be full, the bars are scaled by the largest deviation instead,
+  // so only that row is full and the others stay in proportion.
+  function devFrac(r) {
+    return Math.abs(r.deviation_s) / (0.3 * (r.target_s || 1));
+  }
+  function devScale(rows) {
+    const fracs = rows.map(devFrac);
+    return fracs.filter((f) => f >= 1).length > 1 ? Math.max(...fracs) : 1;
+  }
+  function devBar(r, scale) {
+    const w = Math.min(50, (devFrac(r) / scale) * 50);
     const cls = r.deviation_s > 0 ? 'neg' : 'pos';
     return `<span class="devbar" aria-hidden="true"><i class="${cls}" style="width:${w.toFixed(1)}%"></i></span>`;
   }
@@ -1369,9 +1725,7 @@
       const live = a.status !== 'completed' && a.remaining > 0;
       const aside = a.aside || [];
       let over = 0;
-      let excl = 0;
       const marks = a.reports.map((r) => {
-        if (r.excluded) { excl++; return [r.report_index, 'seg-x']; }
         if (r.deviation_s > 0) { over++; return [r.report_index, 'seg-over']; }
         return [r.report_index, 'seg-done'];
       });
@@ -1388,15 +1742,14 @@
       bar.classList.toggle('dense', n > 60);
       const parts = [`${a.graded} of ${n} graded`];
       if (over) parts.push(`${over} over target`);
-      if (excl) parts.push(`${excl} excluded`);
       if (aside.length) parts.push(`${aside.length} set aside`);
       bar.setAttribute('aria-label', parts.join(', '));
       setVal('segbar-n', parts.slice(1).join(' · '));
     }
 
-    // last 12 counted reports of this session, scaled so the target sits at 80 % of the height
+    // last 12 reports of this session, scaled so the target sits at 80 % of the height
     const T = a.target_s;
-    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id && !r.excluded).slice(-12);
+    const recent = a.reports.filter((r) => r.session_id === a.stats.session_id).slice(-12);
     const spark = $('s-avg-spark');
     spark.hidden = recent.length < 2 || !T;
     if (!spark.hidden) {
@@ -1404,6 +1757,105 @@
       spark.style.setProperty('--target', `${((100 * T) / top).toFixed(1)}%`);
       spark.innerHTML = recent.map((r) => `<i class="${r.active_s > T ? 'over' : ''}" style="height:${((100 * r.active_s) / top).toFixed(1)}%"></i>`).join('');
     }
+  }
+
+  // ---- report-time trend over the whole assignment, in the popup of the Session average tile (issue #27)
+  const TREND_ROLL = 5; // the rolling mean covers this many reports
+  const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 7200];
+  function timeStep(span, maxTicks) {
+    return TIME_STEPS.find((s) => span / s <= maxTicks) || Math.ceil(span / maxTicks / 3600) * 3600;
+  }
+
+  // One bar per finished report, in the order finished, with each report's target, a rolling mean and the
+  // session boundaries. The SVG stretches to the popup's width, so its axis labels are HTML, not SVG text.
+  function renderTrend(a) {
+    const body = $('trend-body');
+    const rs = a.reports;
+    const n = rs.length;
+    if (!n) {
+      body.innerHTML = '<p class="muted">No reports finished yet.</p>';
+      return;
+    }
+    const vmax = Math.max(1, ...rs.map((r) => Math.max(r.active_s, r.target_s)));
+    const step = timeStep(vmax * 1.08, 4);
+    const top = Math.max(step, Math.ceil((vmax * 1.08) / step) * step);
+    const y = (v) => Math.round(10000 * (1 - v / top)) / 100; // 0 at the top, 100 at the baseline
+    const W = Math.max(n, 10) * 10; // 10 units per report; a few reports don't stretch into wide bars
+    const ticks = [];
+    for (let v = 0; v <= top; v += step) ticks.push(v);
+
+    // sessions in the order their reports were finished
+    const segs = [];
+    rs.forEach((r, i) => {
+      const s = segs[segs.length - 1];
+      if (s && s.id === r.session_id) s.end = i + 1;
+      else segs.push({ id: r.session_id, start: i, end: i + 1 });
+    });
+
+    let svg = ticks.slice(1).map((v) => `<line class="grid" x1="0" x2="${W}" y1="${y(v)}" y2="${y(v)}"/>`).join('');
+    svg += segs.slice(1).map((s) => `<line class="sess" x1="${s.start * 10}" x2="${s.start * 10}" y1="0" y2="100"/>`).join('');
+    svg += rs.map((r, i) => {
+      const lbl = r.label && r.label !== String(r.report_index) ? ` ${r.label}` : '';
+      const tip = `#${r.report_index}${lbl}: ${hms(r.active_s)} (target ${hms(r.target_s)}, session ${r.session_id})`;
+      const yt = y(r.active_s);
+      return `<g><title>${esc(tip)}</title><rect class="hit" x="${i * 10}" y="0" width="10" height="100"/>`
+        + `<rect class="bar${r.active_s > r.target_s ? ' over' : ''}" x="${i * 10 + 1}" y="${yt}" width="8" height="${Math.round(100 * (100 - yt)) / 100}"/></g>`;
+    }).join('');
+    // each report's own target, as a step line
+    let d = `M0,${y(rs[0].target_s)}`;
+    rs.forEach((r, i) => {
+      if (i && r.target_s !== rs[i - 1].target_s) d += `V${y(r.target_s)}`;
+      d += `H${(i + 1) * 10}`;
+    });
+    svg += `<path class="target" d="${d}"/>`;
+    if (n > 1) {
+      const pts = rs.map((r, i) => {
+        const win = rs.slice(Math.max(0, i - TREND_ROLL + 1), i + 1);
+        return `${i * 10 + 5},${y(win.reduce((s, x) => s + x.active_s, 0) / win.length)}`;
+      });
+      svg += `<polyline class="roll" points="${pts.join(' ')}"/>`;
+    }
+    svg += `<line class="base" x1="0" x2="${W}" y1="100" y2="100"/>`;
+
+    const yLabels = ticks.map((v) => `<span style="top:${y(v)}%">${hms(v)}</span>`).join('');
+    const xLabels = segs.map((s) => {
+      const share = ((s.end - s.start) * 10) / W;
+      const text = share >= 0.2 ? `Session ${s.id}` : share >= 0.06 ? `S${s.id}` : '';
+      return text ? `<span style="left:${((100 * s.start * 10) / W).toFixed(2)}%">${text}</span>` : '';
+    }).join('');
+
+    // mean per session, then for the whole assignment
+    const per = new Map();
+    for (const r of rs) {
+      const p = per.get(r.session_id) || { n: 0, sum: 0 };
+      p.n += 1;
+      p.sum += r.active_s;
+      per.set(r.session_id, p);
+    }
+    const started = new Map((a.sessions || []).map((s) => [s.id, dateOf(s.start_ts)]));
+    const row = (name, cnt, mean, cls) => `<tr${cls ? ` class="${cls}"` : ''}><td>${name}</td><td class="num">${cnt}</td><td class="num">${hms(mean)}</td></tr>`;
+    const rows = [...per].map(([id, p]) => {
+      const note = [started.get(id), id === a.stats.session_id ? 'this session' : ''].filter(Boolean).join(' · ');
+      return row(`Session ${id}${note ? ` <span class="muted">${esc(note)}</span>` : ''}`, p.n, p.sum / p.n, '');
+    }).join('') + row('Whole assignment', n, rs.reduce((s, r) => s + r.active_s, 0) / n, 'trend-total');
+
+    body.innerHTML = `
+      <p class="muted small">All ${n} finished report${n === 1 ? '' : 's'} of the assignment, in the order finished.</p>
+      <div class="trend-legend" aria-hidden="true">
+        <span><i class="sw sw-bar"></i>Report</span><span><i class="sw sw-over"></i>Over target</span>
+        <span><i class="sw sw-target"></i>Target</span>${n > 1 ? `<span><i class="sw sw-roll"></i>Mean of last ${TREND_ROLL}</span>` : ''}
+        ${segs.length > 1 ? '<span><i class="sw sw-sess"></i>New session</span>' : ''}
+      </div>
+      <div class="trend-plot">
+        <div class="trend-y" aria-hidden="true">${yLabels}</div>
+        <svg class="trend-svg" viewBox="0 0 ${W} 100" preserveAspectRatio="none" role="img"
+          aria-label="Time of each finished report, with the target${n > 1 ? ` and the mean of the last ${TREND_ROLL} reports` : ''}">${svg}</svg>
+        <div class="trend-x" aria-hidden="true">${xLabels}</div>
+      </div>
+      <table class="table trend-means">
+        <thead><tr><th></th><th class="num">Reports</th><th class="num">Mean</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
   }
 
   function renderAside(a) {
@@ -1423,15 +1875,22 @@
     }
   }
 
+  const BREAKS_SHOWN = 5; // rows shown until "Show all" is pressed
+  let breaksAll = false;
   function renderBreaks(a) {
-    const rows = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
-      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts))
-      .slice(-5).reverse();
+    const all = a.breaks.map((b) => Object.assign({ kind: 'break' }, b)).concat(a.overhead)
+      .sort((x, y) => Date.parse(x.start_ts) - Date.parse(y.start_ts));
+    const rows = (breaksAll ? all : all.slice(-BREAKS_SHOWN)).reverse();
+    const more = $('btn-breaks-all');
+    more.hidden = all.length <= BREAKS_SHOWN;
+    more.textContent = breaksAll ? 'Show recent' : `Show all (${all.length})`;
+    more.setAttribute('aria-expanded', String(breaksAll));
     const body = $('breaks-body');
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="5" class="empty">No breaks or overhead yet</td></tr>';
+      body.innerHTML = '<tr><td colspan="6" class="empty">No breaks or overhead yet</td></tr>';
       return;
     }
+    const ro = a.status === 'completed';
     body.innerHTML = rows.map((b) => {
       const open = b.end_ts === '' || b.end_ts == null;
       const reason = [cap(b.reason), b.note].filter(Boolean).join(': ');
@@ -1439,14 +1898,50 @@
       const k = b.during_report_index;
       const report = k > a.n_total ? `after #${k - 1}` : `#${k}`;
       const ovh = b.kind === 'overhead';
+      // A closed break can be removed; the open one ends with Resume, and overhead is not removable.
+      const removable = !ro && !ovh && !open;
       return `<tr>
         <td><span class="kind kind-${ovh ? 'overhead' : 'break'}">${ovh ? 'Overhead' : 'Break'}</span></td>
         <td>${report}</td>
         <td>${Number.isFinite(start) ? esc(clockWithDay(start)) : ''}</td>
         <td class="num"${open ? ` id="open-${ovh ? 'overhead' : 'break'}-dur"` : ''}>${open ? '' : hms(b.duration_s)}</td>
         <td>${open ? '<span class="muted">ongoing</span>' : (esc(reason) || '<span class="muted">—</span>')}</td>
+        <td class="act">${removable ? `<button type="button" class="icon-btn" data-break-remove="${b.break_index}" aria-label="Remove break ${b.break_index}" title="Remove break">${TRASH}</button>` : ''}</td>
       </tr>`;
     }).join('');
+  }
+
+  // ---- remove a break recorded in error (issue #26)
+  let removingBreak = null; // break_index the remove dialog is open for
+  function openRemoveBreak(idx) {
+    const a = view;
+    const b = a && a.status !== 'completed' && a.breaks.find((x) => x.break_index === idx);
+    if (!b || b.end_ts === '' || b.end_ts == null) return;
+    removingBreak = idx;
+    const start = Date.parse(b.start_ts);
+    const end = Date.parse(b.end_ts);
+    const from = Number.isFinite(start) ? clockWithDay(start) : '';
+    const to = Number.isFinite(end) ? clockWithDay(end) : '';
+    const k = b.during_report_index;
+    $('remove-break-text').innerHTML = `Break #${b.break_index} started at ${esc(from)} and lasted `
+      + `<strong>${hms(b.duration_s)}</strong>. How should this time count?`;
+    const opts = [['none', 'Not marking time',
+      `Take it out of the session, as if the session had ended at ${from} and started again at ${to}`]];
+    if (b.can_mark) opts.push(['report', `Marking time on report #${k}`, `Count it as active time on report #${k}`]);
+    $('remove-break-options').innerHTML = opts.map(([how, title, sub]) =>
+      `<button type="button" class="btn" data-remove-as="${how}">${esc(title)}<small>${esc(sub)}</small></button>`).join('');
+    $('dlg-remove-break').showModal();
+  }
+  function removeBreak(how) {
+    const idx = removingBreak;
+    removingBreak = null;
+    $('dlg-remove-break').close();
+    const b = view && view.breaks.find((x) => x.break_index === idx);
+    if (!b) return;
+    const k = b.during_report_index;
+    sendEvent('BREAK_REMOVED', { break_index: idx, count_as: how });
+    toast(how === 'report' ? `Removed break #${idx}. Its time counts on report #${k}.`
+      : `Removed break #${idx}. Its time is not counted.`);
   }
 
   function renderExportMenu(a) {
@@ -1673,14 +2168,12 @@
     setVal('s-balance', hmsSigned(L.balance), bal > 0 ? 'pos' : bal < 0 ? 'neg' : '');
     setVal('s-balance-n', bal > 0 ? 'ahead of target' : bal < 0 ? 'behind target' : 'on target');
 
-    // Mean active time of this session's finished, non-excluded reports. It covers the session only,
+    // Mean active time of this session's finished reports. It covers the session only,
     // because the mean for the whole assignment already appears as the pace under Projected left.
     const sessReports = a.reports.filter((r) => r.session_id === a.stats.session_id);
-    const counted = sessReports.filter((r) => !r.excluded);
-    const nx = sessReports.length - counted.length;
-    setVal('s-avg', counted.length ? hms(counted.reduce((s, r) => s + r.active_s, 0) / counted.length) : '--:--');
-    setVal('s-avg-n', counted.length
-      ? `${counted.length} report${counted.length === 1 ? '' : 's'}${nx ? ` · ${nx} excluded` : ''}`
+    setVal('s-avg', sessReports.length ? hms(sessReports.reduce((s, r) => s + r.active_s, 0) / sessReports.length) : '--:--');
+    setVal('s-avg-n', sessReports.length
+      ? `${sessReports.length} report${sessReports.length === 1 ? '' : 's'}`
       : 'no reports finished this session');
 
     setVal('s-proj', allDone ? '—' : hms(L.projLeft));
@@ -1701,6 +2194,9 @@
     setVal('e-wall', hms(L.wall, true));
     setVal('e-ontask', hms(L.onTask, true));
     setVal('e-active', hms(L.active, true));
+    // Time added by correcting a report's elapsed time is not in the wall-clock time, so say how much there is.
+    const added = a.closed.added_s || 0;
+    setVal('e-active-n', added >= 1 ? `report time only · ${hms(added)} added by correction` : 'report time only');
     setVal('e-overhead', hms(L.ovh, true));
     const oc = a.closed.overhead_count;
     const share = L.onTask >= 1 && L.ovh > 0 ? ` · ${Math.round((100 * L.ovh) / L.onTask)} % of on task` : '';
@@ -1743,7 +2239,9 @@
     const jump = wall - lastTick;
     lastTick = wall;
     if (jump > SLEEP_JUMP_MS && view && view.open_session && !gapPending) {
-      const prev = now() - jump;
+      // If input had already stopped before the sleep, the time away started then. showGap() clears
+      // idleAway, so the idle check doesn't ask about the same gap again.
+      const prev = idleAway && idleAway.startMs < now() - jump ? idleAway.startMs : now() - jump;
       const le = view.last_event;
       const usePrev = !le || prev > le.ts_ms;
       showGap({
@@ -1753,6 +2251,7 @@
       });
     }
     if (wall - lastBeat >= HEARTBEAT_MS) writeHeartbeat();
+    updateBreakCheck();
     renderLive();
   }
 
@@ -1780,6 +2279,46 @@
     $('dlg-complete').showModal();
     const primary = acts.querySelector('.btn-primary:not([disabled])');
     if (primary) primary.focus();
+  }
+
+  // The trend popup opens as a modal on click, Enter or Space. Hovering the tile with a mouse shows the same
+  // popup as a preview next to the tile: not modal, so the page and the keyboard shortcuts keep working,
+  // and it closes when the pointer leaves the tile and the preview.
+  let trendHoverTimer = 0;
+  let trendLeaveTimer = 0;
+  const trendPeeking = () => $('dlg-trend').open && !$('dlg-trend').matches(':modal');
+
+  function openTrend(modal) {
+    const d = $('dlg-trend');
+    clearTimeout(trendHoverTimer);
+    clearTimeout(trendLeaveTimer);
+    if (!view || (!modal && dialogOpen())) return;
+    if (d.open) {
+      if (!modal || !trendPeeking()) return;
+      d.close(); // a click on the tile turns the preview into the modal popup
+    }
+    renderTrend(view);
+    d.classList.toggle('peek', !modal);
+    if (modal) {
+      d.style.top = '';
+      d.style.left = '';
+      d.showModal();
+      return;
+    }
+    d.show();
+    // below the tile if it fits, else above it, kept within the visible screen
+    const r = $('s-avg-tile').getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    let top = r.bottom + 8;
+    if (top + d.offsetHeight > vh - 8) top = r.top - 8 - d.offsetHeight;
+    d.style.top = `${Math.max(8, Math.min(top, vh - 8 - d.offsetHeight))}px`;
+    d.style.left = `${Math.max(8, Math.min(r.left, vw - 8 - d.offsetWidth))}px`;
+  }
+
+  function closeTrendPeek() {
+    clearTimeout(trendHoverTimer);
+    if (trendPeeking()) $('dlg-trend').close();
   }
 
   // ------------------------------------------------------------------ appearance, stored per browser (issue #7)
@@ -1810,10 +2349,20 @@
     f.gap_prompt_s.value = s.gap_prompt_s;
     f.audio_cue.checked = !!s.audio_cue;
     f.wake_lock.checked = !!s.wake_lock;
+    f.idle_prompt_min.value = setting('idle_prompt_min', 10);
+    f.break_check_min.value = setting('break_check_min', 5);
+    f.break_check_tone.checked = !!setting('break_check_tone', false);
+    showIdleSetting();
+    readIdle().then(showIdleSetting); // in case support changed, for example a server restart
     f.theme.value = themeChoice();
     f.querySelectorAll('[aria-invalid]').forEach((el) => el.removeAttribute('aria-invalid'));
     $('settings-error').hidden = true;
     $('dlg-settings').showModal();
+  }
+  // The time-away setting only shows where the server can read idle time.
+  function showIdleSetting() {
+    show('idle-field', idleSupported);
+    show('idle-note', idleSupported);
   }
 
   async function saveSettings(ev) {
@@ -1849,6 +2398,12 @@
     if (!(over > 0 && over <= 5)) bad(f.over_ratio, 'Over ratio must be between 0 and 5.');
     if (warn > 0 && over > 0 && warn > over) bad(f.warn_ratio, 'Warning ratio cannot exceed the over ratio.');
     if (!(Number.isInteger(gap) && gap >= 5)) bad(f.gap_prompt_s, 'Gap prompt must be a whole number of seconds (at least 5).');
+    const idleOn = !$('idle-field').hidden;
+    const idleMin = Number(f.idle_prompt_min.value);
+    const breakMin = Number(f.break_check_min.value);
+    const wholeMin = (v) => f[v].value.trim() !== '' && Number.isInteger(Number(f[v].value)) && Number(f[v].value) >= 0;
+    if (idleOn && !wholeMin('idle_prompt_min')) bad(f.idle_prompt_min, 'Time away must be a whole number of minutes (0 turns it off).');
+    if (!wholeMin('break_check_min')) bad(f.break_check_min, 'Break check must be a whole number of minutes (0 turns it off).');
     const errEl = $('settings-error');
     if (errs.length) {
       errEl.textContent = errs.join(' ');
@@ -1862,6 +2417,9 @@
     if (gap !== s.gap_prompt_s) ui.gap_prompt_s = gap;
     if (f.audio_cue.checked !== !!s.audio_cue) ui.audio_cue = f.audio_cue.checked;
     if (f.wake_lock.checked !== !!s.wake_lock) ui.wake_lock = f.wake_lock.checked;
+    if (idleOn && idleMin !== setting('idle_prompt_min', 10)) ui.idle_prompt_min = idleMin;
+    if (breakMin !== setting('break_check_min', 5)) ui.break_check_min = breakMin;
+    if (f.break_check_tone.checked !== !!setting('break_check_tone', false)) ui.break_check_tone = f.break_check_tone.checked;
     if (Object.keys(ui).length) {
       try {
         const r = await apiPost('/api/settings', ui);
@@ -1877,7 +2435,7 @@
         return;
       }
       if (server && server.settings) Object.assign(server.settings, ui); // don't wait for the next poll
-      if (ui.audio_cue) ensureAudio(true);
+      if (ui.audio_cue || ui.break_check_tone) ensureAudio(true);
     }
     if (Object.keys(param).length) sendEvent('PARAM_CHANGED', param);
     const theme = f.theme.value || 'system';
@@ -1967,7 +2525,7 @@
     if (el.tagName !== 'INPUT') return false;
     return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range', 'color'].includes(el.type);
   }
-  const dialogOpen = () => !!document.querySelector('dialog[open]');
+  const dialogOpen = () => !!document.querySelector('dialog:modal'); // not the trend preview, which isn't modal
 
   function onKeyDown(e) {
     ensureAudio();
@@ -1999,6 +2557,12 @@
     if (mod) return;
     if (e.key === 'Escape') {
       $('export-menu').hidden = true;
+      closeTrendPeek();
+      return;
+    }
+    if ((e.key === 'Enter' || e.key === ' ') && tgt.id === 's-avg-tile') {
+      e.preventDefault(); // on the focused tile, Enter and Space open its popup instead of finishing or pausing
+      if (!e.repeat) openTrend(true);
       return;
     }
     if (e.key === 'Enter') {
@@ -2017,10 +2581,6 @@
       case 'o':
         e.preventDefault();
         if (!e.repeat) doOverheadToggle();
-        break;
-      case 'x':
-        e.preventDefault();
-        if (!e.repeat) doToggleExclude(null);
         break;
       case 'c':
         if (hasParts(view.current) && view.status !== 'completed') {
@@ -2060,10 +2620,15 @@
   }
 
   function bind() {
+    // Capture phase: these run before onKeyDown and the click handlers, and can stop them.
+    document.addEventListener('keydown', onInputWhileAway, true);
+    document.addEventListener('keyup', onKeyUpWhileAway, true);
+    document.addEventListener('pointerdown', onInputWhileAway, true);
     document.addEventListener('keydown', onKeyDown);
     // Browsers allow sound only after a user gesture, so unlock audio on clicks and taps as well as keys.
     document.addEventListener('pointerdown', () => ensureAudio(), true);
     $('btn-test-beep').addEventListener('click', () => { ensureAudio(true); beep(); });
+    $('btn-test-tone').addEventListener('click', () => { ensureAudio(true); softTone(); });
     document.addEventListener('keyup', onKeyUp);
     document.addEventListener('pointerdown', ensureAudio);
 
@@ -2075,11 +2640,37 @@
     $('mini-pause').addEventListener('click', () => (view && view.status === 'overhead' ? doOverheadToggle() : doPauseToggle()));
     window.addEventListener('scroll', scheduleMini, { passive: true });
     window.addEventListener('resize', scheduleMini);
+    // correcting the elapsed time: click the timer on the card or in the compact bar
+    const curTimer = $('cur-timer');
+    const timeInput = $('cur-timer-edit');
+    curTimer.addEventListener('click', () => openTimeEdit(false));
+    curTimer.addEventListener('keydown', (e) => {
+      if (!canEditTime(view) || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      e.stopPropagation(); // not Finish or Pause
+      if (!e.repeat) openTimeEdit(false);
+    });
+    $('mini-timer').addEventListener('click', () => openTimeEdit(true));
+    timeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) saveTimeEdit();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeTimeEdit();
+      }
+    });
+    timeInput.addEventListener('input', () => {
+      timeInput.removeAttribute('aria-invalid');
+      fitTimeEdit();
+    });
+    timeInput.addEventListener('blur', () => { if (timeEdit) closeTimeEdit(); });
     $('btn-overhead').addEventListener('click', doOverheadToggle);
     $('btn-aside').addEventListener('click', doSetAside);
     $('btn-start').addEventListener('click', doStart);
     $('btn-undo').addEventListener('click', doUndo);
-    $('btn-exclude').addEventListener('click', () => doToggleExclude(null));
     $('btn-end').addEventListener('click', doEndSession);
     $('btn-settings').addEventListener('click', openSettings);
     $('btn-assignments').addEventListener('click', () => { screen = 'list'; render(); refreshState(); });
@@ -2144,10 +2735,13 @@
 
     // delegated actions
     document.addEventListener('click', async (e) => {
-      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-exclude],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup]');
+      const el = e.target.closest('[data-action],[data-activate],[data-regen],[data-label-edit],[data-complete],[data-close],[data-gap],[data-pickup],[data-break-check],[data-break-remove],[data-remove-as]');
       if (!el) return;
       if (el.dataset.pickup) return doPickUp(Number(el.dataset.pickup));
+      if (el.dataset.breakRemove) return openRemoveBreak(Number(el.dataset.breakRemove));
+      if (el.dataset.removeAs) return removeBreak(el.dataset.removeAs);
       if (el.dataset.gap) return resolveGap(el.dataset.gap);
+      if (el.dataset.breakCheck) return resolveBreakCheck(el.dataset.breakCheck);
       if (el.hasAttribute('data-close')) return el.closest('dialog').close();
       if (el.dataset.complete) {
         $('dlg-complete').close();
@@ -2156,7 +2750,6 @@
       }
       if (el.dataset.activate) return activate(el.dataset.activate);
       if (el.dataset.regen) return apiCall('/api/summary', { assignment_id: el.dataset.regen }, 'Summary regenerated');
-      if (el.dataset.exclude) return doToggleExclude(Number(el.dataset.exclude));
       if (el.dataset.labelEdit) {
         editingIdx = Number(el.dataset.labelEdit);
         renderReports(view);
@@ -2190,10 +2783,39 @@
     gapDlg.addEventListener('cancel', (e) => e.preventDefault());
     gapDlg.addEventListener('keydown', (e) => { if (e.key === 'Escape') e.preventDefault(); });
     gapDlg.addEventListener('close', () => { if (gapPending) gapDlg.showModal(); });
-    for (const id of ['dlg-complete', 'dlg-settings']) {
+    for (const id of ['dlg-complete', 'dlg-settings', 'dlg-remove-break']) {
       const d = $(id);
       d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
     }
+    $('dlg-remove-break').addEventListener('close', () => { removingBreak = null; });
+    $('btn-breaks-all').addEventListener('click', () => {
+      breaksAll = !breaksAll;
+      if (view) renderBreaks(view);
+    });
+
+    // Session average tile: the trend popup
+    const avgTile = $('s-avg-tile');
+    const trendDlg = $('dlg-trend');
+    const leaveTrend = (e) => {
+      clearTimeout(trendHoverTimer);
+      if (e.pointerType !== 'mouse' || !trendPeeking()) return;
+      clearTimeout(trendLeaveTimer);
+      trendLeaveTimer = setTimeout(closeTrendPeek, 250);
+    };
+    avgTile.addEventListener('click', () => openTrend(true));
+    avgTile.addEventListener('pointerenter', (e) => {
+      if (e.pointerType !== 'mouse') return; // touch and pen open it with a tap
+      clearTimeout(trendLeaveTimer);
+      if (!trendDlg.open && !dialogOpen()) trendHoverTimer = setTimeout(() => openTrend(false), 350);
+    });
+    avgTile.addEventListener('pointerleave', leaveTrend);
+    trendDlg.addEventListener('pointerenter', () => clearTimeout(trendLeaveTimer));
+    trendDlg.addEventListener('pointerleave', leaveTrend);
+    trendDlg.addEventListener('click', (e) => { if (e.target === trendDlg && trendDlg.matches(':modal')) trendDlg.close(); });
+    document.addEventListener('pointerdown', (e) => {
+      if (trendPeeking() && !trendDlg.contains(e.target) && !avgTile.contains(e.target)) closeTrendPeek();
+    });
+    window.addEventListener('scroll', closeTrendPeek, { passive: true }); // the preview is placed next to the tile
     // Preview the appearance while Settings is open. Closing the dialog reapplies the stored choice,
     // which undoes the preview unless Save stored it first.
     $('form-settings').addEventListener('change', (e) => { if (e.target.name === 'theme') applyTheme(e.target.value); });
@@ -2204,6 +2826,7 @@
         tick();
         updateWakeLock();
         if (!queue.length) refreshState();
+        pollIdle(); // coming back to this tab is input too
       }
     });
     window.addEventListener('pagehide', writeHeartbeat);
@@ -2269,6 +2892,8 @@
     lastTick = Date.now();
     setInterval(tick, 250);
     setInterval(() => { if (!queue.length && !flushing && document.visibilityState === 'visible') refreshState(); }, POLL_MS);
+    readIdle(); // is idle time available here?
+    setInterval(pollIdle, IDLE_POLL_MS); // asks the server only while a report is timed
   }
 
   init();

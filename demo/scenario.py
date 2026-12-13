@@ -46,7 +46,6 @@ class Timeline:
         self.rng, self.target, self.pace = rng, target_s, pace
         self.t = 0.0
         self.events: List[Tuple[float, str, Dict[str, Any]]] = []
-        self.finished = 0
 
     def add(self, etype: str, **payload: Any) -> None:
         self.events.append((self.t, etype, payload))
@@ -84,10 +83,6 @@ class Timeline:
         self.wait(self.rng.uniform(5, 40))  # opening the next file counts toward the report
         self.run(self.report_time() * (2.3 if long_one else 1.0))
         self.add(engine.REPORT_FINISHED, **payload)
-        self.finished += 1
-        if long_one:
-            self.wait(4)
-            self.add(engine.REPORT_EXCLUDED, report_index=self.finished, excluded=True)
 
     def session(self, n: int) -> None:
         self.add(engine.SESSION_START)

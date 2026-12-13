@@ -10,6 +10,7 @@ All POST bodies are JSON. Every successful call returns the full state unless no
   GET  /api/file?assignment_id=ID&table=T[&download=1]
            T in events|reports|breaks (including overhead)|checkpoints|summary_md|summary_html ;
            or table=assignments (no id)
+  GET  /api/idle                          -> {"supported": bool, "idle_s": seconds since the last input | null}
   POST /api/assignments {name, course, n_total, target_s, ts_ms, checkpoints?}
            checkpoints: [{name, target_s or null}, ...], optional
   POST /api/activate    {assignment_id | null}
@@ -77,15 +78,21 @@ def build_state(store: Store) -> Dict[str, Any]:
 
 
 def dispatch(store: Store, method: str, raw_path: str, body: Optional[Dict[str, Any]] = None,
-             reveal: Optional[Callable[[Path], None]] = None) -> Optional[Response]:
+             reveal: Optional[Callable[[Path], None]] = None,
+             idle: Optional[Callable[[], Optional[float]]] = None) -> Optional[Response]:
     """Answer one API request. ``raw_path`` may include a query string. ``body`` is the parsed
     JSON object of a POST. Returns None when the path is not part of the API, for example a
-    static file. ``reveal`` opens a folder for /api/reveal. Without it, that call returns an error."""
+    static file. ``reveal`` opens a folder for /api/reveal. Without it, that call returns an error.
+    ``idle`` returns the computer's idle seconds, or None, for /api/idle. Without it, idle time is
+    reported as not supported."""
     url = urlparse(raw_path)
     if not url.path.startswith("/api/"):
         return None
     try:
         if method == "GET":
+            if url.path == "/api/idle":
+                idle_s = idle() if idle is not None else None
+                return json_response({"supported": idle_s is not None, "idle_s": idle_s})
             return _get(store, url.path, {k: v[0] for k, v in parse_qs(url.query).items()})
         if method == "POST":
             return _post(store, url.path, body or {}, reveal)

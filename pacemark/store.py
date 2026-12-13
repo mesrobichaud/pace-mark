@@ -32,13 +32,13 @@ from .timeutil import iso_to_s, local_date, ms_to_iso, now_ms, s_to_iso
 
 EVENT_COLUMNS = ["event_id", "assignment_id", "session_id", "timestamp", "event_type", "payload"]
 REPORT_COLUMNS = ["assignment_id", "session_id", "report_index", "label", "start_ts", "finish_ts",
-                  "active_s", "break_s_within", "target_s", "deviation_s", "deviation_pct", "excluded"]
+                  "active_s", "break_s_within", "target_s", "deviation_s", "deviation_pct"]
 BREAK_COLUMNS = ["assignment_id", "session_id", "break_index", "kind", "start_ts", "end_ts", "duration_s",
                  "during_report_index", "reason", "note"]
 CHECKPOINT_COLUMNS = ["assignment_id", "report_index", "label", "checkpoint", "name", "active_s", "expected_s",
-                      "deviation_s", "reached_at_s", "expected_at_s", "ended_by", "excluded"]
+                      "deviation_s", "reached_at_s", "expected_at_s", "ended_by"]
 ASSIGNMENT_COLUMNS = ["assignment_id", "name", "course", "created_ts", "completed_ts", "n_total",
-                      "n_graded", "n_excluded", "target_s", "sessions", "wall_s", "active_s", "break_s",
+                      "n_graded", "target_s", "sessions", "wall_s", "active_s", "break_s",
                       "overhead_s", "mean_report_s", "mean_deviation_s", "mean_deviation_pct", "mad_s", "on_target_rate"]
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -48,6 +48,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "audio_cue": False,         # single cue when t_cur reaches T
     "wake_lock": True,          # NFR-6
     "gap_prompt_s": 60,         # FR-18: prompt when the page was gone longer than this
+    "idle_prompt_min": 10,      # issue #6: ask about time away after this long without input; 0 = off
+    "break_check_min": 5,       # issue #6: "Still on break?" banner after this long on a break; 0 = off
+    "break_check_tone": False,  # soft tone when that banner appears
 }
 
 
@@ -121,16 +124,16 @@ def has_checkpoints(a: Assignment) -> bool:
 
 def assignment_row(a: Assignment) -> Dict[str, Any]:
     d = deviation_stats(a.reports)
-    inc = [r.active_s for r in a.reports if not r.excluded]
+    times = [r.active_s for r in a.reports]
     return {
         "assignment_id": a.id, "name": a.name, "course": a.course,
         "created_ts": s_to_iso(a.created_ts), "completed_ts": s_to_iso(a.completed_ts),
-        "n_total": a.n_total, "n_graded": a.graded, "n_excluded": a.excluded_count,
+        "n_total": a.n_total, "n_graded": a.graded,
         "target_s": a.target_s, "sessions": len(a.sessions),
         "wall_s": iround(a.wall_total(a.last_ts)), "active_s": iround(a.active_total(a.last_ts or 0)),
         "break_s": iround(a.break_total(a.last_ts)),
         "overhead_s": iround(a.overhead_total(a.last_ts)),
-        "mean_report_s": round(sum(inc) / len(inc), 2) if inc else None,
+        "mean_report_s": round(sum(times) / len(times), 2) if times else None,
         "mean_deviation_s": None if d["mean_dev_s"] is None else round(d["mean_dev_s"], 2),
         "mean_deviation_pct": None if d["mean_dev_pct"] is None else round(d["mean_dev_pct"], 2),
         "mad_s": None if d["mad_s"] is None else round(d["mad_s"], 2),

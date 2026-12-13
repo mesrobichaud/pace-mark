@@ -135,7 +135,11 @@
       </svg>
       <div class="ring-in">
         <div class="timer" id="cur-timer" aria-live="off">00:00</div>
+        <!-- shown instead of the timer while correcting the elapsed time -->
+        <input type="text" class="timer timer-edit" id="cur-timer-edit" maxlength="8" autocomplete="off" spellcheck="false"
+               aria-label="Elapsed time of the current report (m:ss)" title="Enter saves · Esc cancels" hidden>
         <div class="ring-of" id="cur-of"></div>
+        <div class="ring-of" id="cur-timer-hint" hidden>Enter to save</div>
       </div>
     </div>
 
@@ -170,6 +174,15 @@
       <div class="break-timer-row">
         <span class="break-label">Break</span>
         <span class="break-timer" id="break-timer">00:00</span>
+      </div>
+      <!-- "Still on break?" check (issue #6); app.js shows it once the break passes the set length -->
+      <div class="break-check" id="break-check" role="status" hidden>
+        <p class="break-check-text" id="break-check-text">Still on break?</p>
+        <div class="break-check-actions">
+          <button type="button" class="btn btn-small" data-break-check="still">Still on break</button>
+          <button type="button" class="btn btn-small btn-primary" data-break-check="now">Back now</button>
+          <button type="button" class="btn btn-small" data-break-check="appeared" id="break-check-appeared">I was back when this appeared</button>
+        </div>
       </div>
       <div class="chip-row" id="break-reasons" role="group" aria-label="Break reason">
         <button type="button" class="chip" data-reason="personal">Personal</button>
@@ -222,7 +235,7 @@
       <div class="stat"><div class="stat-k">Balance</div><div class="stat-v" id="s-balance">00:00</div><div class="stat-n" id="s-balance-n"></div></div>
     </div>
     <div class="stat-group timeleft">
-      <div class="stat"><div class="stat-k">Session average</div><div class="stat-v" id="s-avg">--:--</div><div class="stat-n" id="s-avg-n">per report this session</div><div class="spark" id="s-avg-spark" aria-hidden="true" hidden></div></div>
+      <div class="stat stat-open" id="s-avg-tile" role="button" tabindex="0" aria-haspopup="dialog" aria-controls="dlg-trend"><div class="stat-k">Session average</div><div class="stat-v" id="s-avg">--:--</div><div class="stat-n" id="s-avg-n">per report this session</div><div class="spark" id="s-avg-spark" aria-hidden="true" hidden></div></div>
       <div class="stat"><div class="stat-k">Projected left</div><div class="stat-v" id="s-proj">0:00:00</div><div class="stat-n" id="s-proj-n"></div></div>
       <div class="stat"><div class="stat-k">ETA</div><div class="stat-v" id="s-eta">--:--</div><div class="stat-n">active marking only</div></div>
     </div>
@@ -244,7 +257,7 @@
         <div class="stack-row" aria-hidden="true"><div class="stack"><i class="st-active" id="e-st-active"></i><i class="st-overhead" id="e-st-overhead"></i><i class="st-break" id="e-st-break"></i></div></div>
         <div class="cell"><span class="glyph" aria-hidden="true">W</span><div class="cell-main"><span class="cell-k">Wall</span><span class="cell-n">all sessions</span></div><span class="cell-v" id="e-wall"></span></div>
         <div class="cell"><span class="glyph g-ontask" aria-hidden="true">T</span><div class="cell-main"><span class="cell-k">On task</span><span class="cell-n">reports + overhead</span></div><span class="cell-v" id="e-ontask"></span></div>
-        <div class="cell"><span class="glyph g-active" aria-hidden="true">A</span><div class="cell-main"><span class="cell-k">Active</span><span class="cell-n">report time only</span></div><span class="cell-v" id="e-active"></span></div>
+        <div class="cell"><span class="glyph g-active" aria-hidden="true">A</span><div class="cell-main"><span class="cell-k">Active</span><span class="cell-n" id="e-active-n">report time only</span></div><span class="cell-v" id="e-active"></span></div>
         <div class="cell"><span class="glyph g-overhead" aria-hidden="true">O</span><div class="cell-main"><span class="cell-k">Overhead</span><span class="cell-n" id="e-overhead-n"></span></div><span class="cell-v" id="e-overhead"></span></div>
         <div class="cell"><span class="glyph g-break" aria-hidden="true">B</span><div class="cell-main"><span class="cell-k">Breaks</span><span class="cell-n" id="e-breaks-n"></span></div><span class="cell-v" id="e-breaks"></span></div>
         <div class="cell"><span class="glyph g-session" aria-hidden="true">S</span><div class="cell-main"><span class="cell-k">This session</span><span class="cell-n" id="e-session-n"></span></div><span class="cell-v" id="e-session"></span></div>
@@ -258,7 +271,6 @@
         <h2>Recent reports</h2>
         <div class="row-wrap">
           <button type="button" class="btn btn-small" id="btn-undo" title="Ctrl+Z / Cmd+Z">Undo last finish</button>
-          <button type="button" class="btn btn-small" id="btn-exclude" title="X">Exclude last</button>
         </div>
       </div>
       <div class="table-wrap">
@@ -269,10 +281,13 @@
       </div>
     </div>
     <div class="card">
-      <div class="card-head"><h2>Breaks &amp; overhead</h2></div>
+      <div class="card-head">
+        <h2>Breaks &amp; overhead</h2>
+        <button type="button" class="btn btn-small" id="btn-breaks-all" aria-expanded="false" hidden>Show all</button>
+      </div>
       <div class="table-wrap">
         <table class="table">
-          <thead><tr><th>Type</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th></tr></thead>
+          <thead><tr><th>Type</th><th>Report</th><th>Start</th><th class="num">Duration</th><th>Reason</th><th class="act"></th></tr></thead>
           <tbody id="breaks-body"></tbody>
         </table>
       </div>
@@ -294,7 +309,6 @@
     <span><kbd>Space</kbd>/<kbd>B</kbd> pause / resume</span>
     <span><kbd>O</kbd> overhead / end overhead</span>
     <span><kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>Z</kbd> undo</span>
-    <span><kbd>X</kbd> exclude last</span>
     <span>Label <kbd>error</kbd>: remove a report</span>
     <span><kbd>L</kbd> label field</span>
     <span><kbd>Enter</kbd> in a field: save it</span>
@@ -315,6 +329,19 @@
   <h2>Unrecorded gap</h2>
   <p id="gap-text"></p>
   <div class="modal-options" id="gap-options"></div>
+</dialog>
+
+<dialog id="dlg-remove-break" class="modal">
+  <h2>Remove break</h2>
+  <p id="remove-break-text"></p>
+  <div class="modal-options" id="remove-break-options"></div>
+  <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button></div>
+</dialog>
+
+<dialog id="dlg-trend" class="modal trend-dlg" aria-labelledby="trend-title">
+  <h2 id="trend-title">Report times</h2>
+  <div id="trend-body"></div>
+  <div class="modal-actions"><button type="button" class="btn" data-close>Close</button></div>
 </dialog>
 
 <dialog id="dlg-settings" class="modal modal-wide">
@@ -353,6 +380,18 @@
         <button type="button" class="btn btn-small" id="btn-test-beep">Test sound</button>
       </div>
       <label class="check"><input type="checkbox" name="wake_lock"> Keep the screen awake during a session</label>
+    </fieldset>
+    <fieldset>
+      <legend>Time away</legend>
+      <div class="form-grid">
+        <label class="field" id="idle-field" hidden><span>Ask about time away after (min)</span><input type="number" name="idle_prompt_min" min="0" step="1" inputmode="numeric"></label>
+        <label class="field"><span>Check in during breaks after (min)</span><input type="number" name="break_check_min" min="0" step="1" inputmode="numeric"></label>
+      </div>
+      <p class="muted small"><span id="idle-note" hidden>Time away is how long the computer has had no keyboard or mouse input in any app. Only that number of seconds is read. </span>Set a check to 0 to turn it off.</p>
+      <div class="check-row">
+        <label class="check"><input type="checkbox" name="break_check_tone"> Soft tone when the break check appears</label>
+        <button type="button" class="btn btn-small" id="btn-test-tone">Test sound</button>
+      </div>
     </fieldset>
     <p class="form-error" id="settings-error" role="alert" hidden></p>
     <div class="modal-actions">

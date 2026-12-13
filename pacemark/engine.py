@@ -33,6 +33,8 @@ GAP_CLASSIFIED = "GAP_CLASSIFIED"
 OVERHEAD_START = "OVERHEAD_START"
 OVERHEAD_END = "OVERHEAD_END"
 ASSIGNMENT_COMPLETED = "ASSIGNMENT_COMPLETED"
+REPORT_TIME_ADJUSTED = "REPORT_TIME_ADJUSTED"
+BREAK_REMOVED = "BREAK_REMOVED"
 CHECKPOINT_REACHED = "CHECKPOINT_REACHED"
 CHECKPOINT_UNDONE = "CHECKPOINT_UNDONE"
 
@@ -40,12 +42,15 @@ EVENT_TYPES = (
     ASSIGNMENT_CREATED, PARAM_CHANGED, SESSION_START, SESSION_END, REPORT_FINISHED,
     REPORT_UNDONE, REPORT_EXCLUDED, REPORT_LABELED, BREAK_START, BREAK_END,
     GAP_CLASSIFIED, OVERHEAD_START, OVERHEAD_END, ASSIGNMENT_COMPLETED, REPORT_SET_ASIDE, REPORT_PICKED_UP,
-    CHECKPOINT_REACHED, CHECKPOINT_UNDONE,
+    REPORT_TIME_ADJUSTED, BREAK_REMOVED, CHECKPOINT_REACHED, CHECKPOINT_UNDONE,
 )
 
 BREAK_REASONS = ("personal", "interruption", "meal", "other")
 OVERHEAD_REASONS = ("calibration", "cross-check", "rubric", "feedback", "other")
 GAP_CLASSES = ("active", "break", "overhead", "session_end")
+# How a removed break's time counts: "none" takes it out of the session's wall time,
+# "report" counts it as active time on the report the break interrupted.
+REMOVE_MODES = ("none", "report")
 
 IDLE, RUNNING, ON_BREAK, ON_OVERHEAD, COMPLETED = "idle", "running", "break", "overhead", "completed"
 BREAK, OVERHEAD = "break", "overhead"  # Segment kinds
@@ -143,7 +148,6 @@ class Report:
     active_exact: float
     break_s_within: float
     target_s: int
-    excluded: bool = False
     assignment_id: str = ""
     # Checkpoints the report was timed with, and the active time at each one reached with the
     # checkpoint key (cumulative seconds) and when. Finish ends the part it was in; any later part is not reached.
@@ -180,7 +184,6 @@ class Report:
             "target_s": self.target_s,
             "deviation_s": self.deviation_s,
             "deviation_pct": round(self.deviation_pct, 2),
-            "excluded": self.excluded,
         }
 
     def cp_fields(self) -> Dict[str, Any]:
@@ -209,7 +212,6 @@ class Report:
                 "active_s": spent, "expected_s": expected, "deviation_s": spent - expected,
                 "reached_at_s": at, "expected_at_s": iround(exp_at),
                 "ended_by": "next part" if k < len(reached) else "finish" if k == len(reached) else "not reached",
-                "excluded": self.excluded,
             })
             prev = at
         return rows
@@ -232,6 +234,7 @@ class Break:
     note: str = ""
     source: str = "user"  # "user", or "gap" when GAP_CLASSIFIED created it
     kind: str = BREAK
+    removed_as: str = ""  # set by BREAK_REMOVED: "none" or "report"
 
     def duration(self, now: Optional[float] = None) -> float:
         end = self.end_ts if self.end_ts is not None else now
@@ -257,10 +260,11 @@ class Session:
     id: int
     start_ts: float
     end_ts: Optional[float] = None
+    removed_s: float = 0.0  # breaks removed without marking time; not part of the wall time
 
     def wall(self, now: Optional[float] = None) -> float:
         end = self.end_ts if self.end_ts is not None else now
-        return 0.0 if end is None else max(0.0, end - self.start_ts)
+        return 0.0 if end is None else max(0.0, end - self.start_ts - self.removed_s)
 
 
 @dataclass
@@ -280,6 +284,32 @@ class Current:
     plan: List[Dict[str, Any]] = field(default_factory=list)  # checkpoints this report is timed with
     splits: List[float] = field(default_factory=list)         # active time at each checkpoint reached
     split_ts: List[float] = field(default_factory=list)       # when each was reached
+
+
+@dataclass
+class Adjustment:
+    """A correction of the current report's elapsed time (REPORT_TIME_ADJUSTED).
+
+    Time removed counts as break time, like the time of a report labelled "error". Time added was not
+    timed in any session, so it is reported separately: wall + added = active + break + overhead.
+    """
+    ts: float
+    report_index: int
+    session_id: int
+    old_s: float  # elapsed time before the correction
+    new_s: int
+
+    @property
+    def removed_s(self) -> float:
+        return max(0.0, self.old_s - self.new_s)
+
+    @property
+    def added_s(self) -> float:
+        return max(0.0, self.new_s - self.old_s)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"ts": s_to_iso(self.ts), "report_index": self.report_index, "session_id": self.session_id,
+                "old_s": iround(self.old_s), "new_s": self.new_s, "change_s": self.new_s - iround(self.old_s)}
 
 
 @dataclass
@@ -311,6 +341,8 @@ class Assignment:
     cur: Current = field(default_factory=lambda: Current(index=1))
     aside: List[Current] = field(default_factory=list)  # set-aside reports, in report order
     discarded: List[Report] = field(default_factory=list)  # finished reports labelled "error", in removal order
+    removed_breaks: List[Break] = field(default_factory=list)  # breaks removed by BREAK_REMOVED, in removal order
+    adjustments: List[Adjustment] = field(default_factory=list)  # elapsed-time corrections, in order
     last_ts: Optional[float] = None
     events: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -337,10 +369,6 @@ class Assignment:
     def open_count(self) -> int:
         """Reports neither finished nor set aside, the current one included."""
         return self.n_total - self.graded - len(self.aside)
-
-    @property
-    def excluded_count(self) -> int:
-        return sum(1 for r in self.reports if r.excluded)
 
     @property
     def open_session(self) -> Optional[Session]:
@@ -404,8 +432,16 @@ class Assignment:
         """Active time of reports labelled "error". It counts as break time."""
         return float(sum(r.active_s for r in self.discarded if session_id is None or r.session_id == session_id))
 
+    def removed_total(self, session_id: Optional[int] = None) -> float:
+        """Time taken off reports by elapsed-time corrections. It counts as break time."""
+        return sum(x.removed_s for x in self.adjustments if session_id is None or x.session_id == session_id)
+
+    def added_total(self) -> float:
+        """Time put on reports by elapsed-time corrections. It is active time outside any session."""
+        return sum(x.added_s for x in self.adjustments)
+
     def break_total(self, now: Optional[float] = None) -> float:
-        return sum(b.duration(now) for b in self.breaks) + self.discarded_total()
+        return sum(b.duration(now) for b in self.breaks) + self.discarded_total() + self.removed_total()
 
     def overhead_total(self, now: Optional[float] = None) -> float:
         """Marking work not attributed to any report. Not part of budget, balance, pace or ETA."""
@@ -433,12 +469,10 @@ class Assignment:
 
     def pace(self, history: Optional[List[Report]] = None) -> Dict[str, Any]:
         """Per-report pace used for projections (§5.3) and which basis was used."""
-        rs = [r for r in self.reports if not r.excluded]
-        if len(rs) >= 3:
-            return {"pace_s": statistics.mean(r.active_s for r in rs), "basis": "assignment"}
-        hist = [r for r in (history or []) if not r.excluded]
-        if hist:
-            ratio = statistics.mean(r.active_s / r.target_s for r in hist)
+        if len(self.reports) >= 3:
+            return {"pace_s": statistics.mean(r.active_s for r in self.reports), "basis": "assignment"}
+        if history:
+            ratio = statistics.mean(r.active_s / r.target_s for r in history)
             return {"pace_s": ratio * self.target_s, "basis": "historical"}
         return {"pace_s": float(self.target_s), "basis": "target"}
 
@@ -502,7 +536,8 @@ class Assignment:
     def _segment(self, kind: str, start: float, end: Optional[float], reason: str = "", note: str = "",
                  source: str = "user") -> Break:
         segs = self.breaks if kind == BREAK else self.overhead
-        seg = Break(index=len(segs) + 1, session_id=self.current_session_id, start_ts=start, end_ts=end,
+        used = len(segs) + (len(self.removed_breaks) if kind == BREAK else 0)  # a removed break keeps its number
+        seg = Break(index=used + 1, session_id=self.current_session_id, start_ts=start, end_ts=end,
                     during_report_index=self.cur.index, reason=reason, note=note, source=source, kind=kind)
         segs.append(seg)
         return seg
@@ -555,8 +590,40 @@ class Assignment:
     def _untouched(self, c: Current) -> bool:
         """A new report with only a few seconds on it and nothing else: dropped rather than set aside."""
         return (c.origin == "new" and not c.label and c.active_exact < UNTOUCHED_S and c.break_s_within == 0
-                and not c.splits
-                and not any(b.during_report_index == c.index for b in self.breaks + self.overhead))
+                and not c.splits and not self._has_segments(c.index))
+
+    def _has_segments(self, index: int) -> bool:
+        """A break (removed or not), overhead or time correction was recorded while this report was current."""
+        return (any(b.during_report_index == index for b in self._segments())
+                or any(x.report_index == index for x in self.adjustments))
+
+    def _segments(self) -> List[Break]:
+        """Every break and overhead segment, removed breaks included."""
+        return self.breaks + self.overhead + self.removed_breaks
+
+    def _break_owner(self, b: Break) -> Any:
+        """The report a break interrupted: the current, a set-aside, a finished or a removed report, or None.
+
+        A removed ("error") report's number can be used again, so the break's start time picks between them.
+        """
+        k, t = b.during_report_index, b.start_ts
+        cands: List[Any] = [self.cur] + self.aside
+        for c in cands:
+            if c.index == k and (c.start_ts is None or c.start_ts <= t + _EPS):
+                return c
+        for r in self.reports + self.discarded:
+            if r.index == k and r.start_ts <= t + _EPS and t <= r.finish_ts + _EPS:
+                return r
+        return None
+
+    def _mark_target(self, b: Break) -> Any:
+        """Where a removed break's time can go as active time, or None if it was not during a report."""
+        owner = self._break_owner(b)
+        if owner is self.cur:
+            return owner if self.in_progress else None
+        if any(r is owner for r in self.discarded):
+            return None
+        return owner
 
     def _new_current(self, index: int, ts: float) -> Current:
         """A new report, timed from `ts`, with the assignment's checkpoints."""
@@ -709,9 +776,12 @@ class Assignment:
         c = self.cur
         if c.origin == "new" and c.start_ts is not None and abs(c.start_ts - last.finish_ts) <= _EPS:
             # The report that finish started: its time was really the undone report's.
-            for b in self.breaks + self.overhead:
+            for b in self._segments():
                 if b.during_report_index == c.index:
                     b.during_report_index = last.index
+            for x in self.adjustments:
+                if x.report_index == c.index:
+                    x.report_index = last.index
             self.cur = Current(
                 index=last.index, start_ts=last.start_ts,
                 active_exact=last.active_exact + c.active_exact, mark=c.mark,
@@ -779,6 +849,25 @@ class Assignment:
             self._park(c)
         self._pick(target, ts, "picked")
 
+    def _report_time_adjusted(self, ts: float, p: Dict[str, Any]) -> None:
+        """Set the current report's elapsed time, for example after forgetting to pause or to start.
+
+        The new value applies at `ts`; when running, the timer carries on from it.
+        """
+        self._require(self.status in (RUNNING, ON_BREAK) and self.in_progress,
+                      "The elapsed time can be corrected only while a report is timed or paused")
+        idx = self._int(p, "report_index", 1)
+        self._require(idx == self.cur.index, f"Report #{idx} is not the current report")
+        new = self._int(p, "elapsed_s", 0)
+        self._accrue(ts)
+        c = self.cur
+        self.adjustments.append(Adjustment(ts=ts, report_index=c.index, session_id=self.current_session_id,
+                                           old_s=c.active_exact, new_s=new))
+        c.active_exact = float(new)
+        # After an automatic pick up, undo hands the time since then to the undone report. A correction
+        # applies to that time first, so undo never hands over a negative amount.
+        c.picked_active = min(c.picked_active, c.active_exact)
+
     def _find_report(self, p: Dict[str, Any]) -> Report:
         idx = self._int(p, "report_index", 1)
         for r in self.reports:
@@ -787,8 +876,7 @@ class Assignment:
         raise EventError(f"No finished report #{idx}")
 
     def _report_excluded(self, ts: float, p: Dict[str, Any]) -> None:
-        r = self._find_report(p)
-        r.excluded = bool(p.get("excluded", not r.excluded))
+        pass  # The exclude feature was removed; the event is kept so old events logs still load.
 
     def _report_labeled(self, ts: float, p: Dict[str, Any]) -> None:
         label = str(p.get("label", "") or "").strip()
@@ -847,6 +935,36 @@ class Assignment:
         else:  # session_end at the last event
             self._end_session(gs)
 
+    def _break_removed(self, ts: float, p: Dict[str, Any]) -> None:
+        """Remove a break recorded in error. The BREAK_START and BREAK_END events stay in the log.
+
+        "none": the break's time leaves the session's wall time, as if the session had stopped while it lasted.
+        An open break is removed by ending the session when it started.
+        "report": the time counts as active time on the report the break interrupted.
+        """
+        idx = self._int(p, "break_index", 1)
+        b = next((x for x in self.breaks if x.index == idx), None)
+        self._require(b is not None, f"No break #{idx}")
+        how = p.get("count_as")
+        self._require(how in REMOVE_MODES, f"count_as must be one of {REMOVE_MODES}")
+        if b.end_ts is None:
+            self._require(how == "none", "An open break can only be removed by ending the session when it started")
+            self._end_session(b.start_ts)  # closes the break with no length
+        else:
+            d = b.duration()
+            owner = self._break_owner(b)
+            if how == "none":
+                self.sessions[b.session_id - 1].removed_s += d
+            else:
+                target = self._mark_target(b)
+                self._require(target is not None, f"Break #{idx} was not during a report that can take its time")
+                target.active_exact += d
+            if owner is not None:
+                owner.break_s_within = max(0.0, owner.break_s_within - d)
+        self.breaks.remove(b)
+        b.removed_as = how
+        self.removed_breaks.append(b)
+
     def _assignment_completed(self, ts: float, p: Dict[str, Any]) -> None:
         if self.status in (RUNNING, ON_BREAK, ON_OVERHEAD):
             self._end_session(ts)
@@ -875,7 +993,7 @@ class Assignment:
             "n_total": self.n_total, "target_s": self.target_s, "status": self.status,
             "checkpoints": _copy_plan(self.checkpoints),
             "created_ts": s_to_iso(self.created_ts), "completed_ts": s_to_iso(self.completed_ts),
-            "graded": self.graded, "remaining": self.remaining, "excluded": self.excluded_count,
+            "graded": self.graded, "remaining": self.remaining,
             "in_progress": self.in_progress,
             "current": {
                 "index": self.cur.index, "label": self.cur.label,
@@ -885,7 +1003,7 @@ class Assignment:
                 "origin": self.cur.origin, "picked_active_s": self.cur.picked_active,
                 "merge_on_undo": last_fin is not None and self.cur.origin == "new" and self.cur.start_ts is not None
                 and abs(self.cur.start_ts - last_fin.finish_ts) <= _EPS,
-                "untouched_ok": not any(b.during_report_index == self.cur.index for b in self.breaks + self.overhead),
+                "untouched_ok": not self._has_segments(self.cur.index),
                 **_cp_fields(self.cur),
             },
             "aside": [{"index": x.index, "label": x.label, "active_s": x.active_exact,
@@ -897,12 +1015,13 @@ class Assignment:
             "open_overhead": None if oo is None else {
                 "index": oo.index, "start_ms": oo.start_ts * 1000, "reason": oo.reason, "note": oo.note,
                 "during_report_index": oo.during_report_index},
-            "open_session": None if os_ is None else {"id": os_.id, "start_ms": os_.start_ts * 1000},
+            "open_session": None if os_ is None else {"id": os_.id, "start_ms": os_.start_ts * 1000,
+                                                      "removed_s": os_.removed_s},
             "closed": {
-                "wall_s": closed_wall, "break_s": closed_break + self.discarded_total(),
+                "wall_s": closed_wall, "break_s": closed_break + self.discarded_total() + self.removed_total(),
                 "break_count": len(self.breaks), "active_finished_s": self.active_finished(),
                 "overhead_s": closed_overhead, "overhead_count": len(self.overhead),
-                "aside_active_s": self.active_aside(),
+                "aside_active_s": self.active_aside(), "added_s": self.added_total(),
             },
             "balance_completed_s": self.balance_completed(),
             "balance_aside_s": -self.over_aside(),
@@ -912,7 +1031,8 @@ class Assignment:
                 "session": deviation_stats(self.session_reports()),
                 "session_id": sid,
                 "session_break_s": sum(b.duration() for b in self.breaks
-                                       if b.session_id == sid and b.end_ts is not None) + self.discarded_total(sid),
+                                       if b.session_id == sid and b.end_ts is not None)
+                + self.discarded_total(sid) + self.removed_total(sid),
                 "session_overhead_s": sum(o.duration() for o in self.overhead
                                           if o.session_id == sid and o.end_ts is not None),
                 "session_wall_closed_s": 0.0 if sess is None or sess.end_ts is None else sess.wall(),
@@ -921,7 +1041,10 @@ class Assignment:
             },
             "reports": [{**r.to_dict(), **r.cp_fields()} for r in self.reports],
             "discarded": [{**r.to_dict(), **r.cp_fields()} for r in self.discarded],
-            "breaks": [b.to_dict(self.id) for b in self.breaks],
+            "adjustments": [x.to_dict() for x in self.adjustments],
+            # can_mark: the break can be removed with its time counted on the report it interrupted
+            "breaks": [dict(b.to_dict(self.id), can_mark=self._mark_target(b) is not None) for b in self.breaks],
+            "removed_breaks": [dict(b.to_dict(self.id), count_as=b.removed_as) for b in self.removed_breaks],
             "overhead": [o.to_dict(self.id) for o in self.overhead],
             "sessions": [{"id": s.id, "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
                           "wall_s": iround(s.wall()) if s.end_ts is not None else None}
@@ -937,8 +1060,8 @@ class Assignment:
 # --------------------------------------------------------------------------- statistics
 
 def deviation_stats(reports: Iterable[Report]) -> Dict[str, Any]:
-    """§5.4 statistics over non-excluded reports."""
-    rs = [r for r in reports if not r.excluded]
+    """§5.4 statistics over finished reports."""
+    rs = list(reports)
     n = len(rs)
     if n == 0:
         return {"count": 0, "mean_dev_s": None, "mad_s": None, "mean_dev_pct": None, "on_target_rate": None}
@@ -989,12 +1112,12 @@ def overhead_share(assignments: Iterable[Assignment]) -> Dict[str, Any]:
 
 
 def checkpoint_summary(reports: Iterable[Report]) -> Dict[str, Any]:
-    """Mean time per checkpoint over non-excluded reports timed with checkpoints, against its share of
+    """Mean time per checkpoint over the reports timed with checkpoints, against its share of
     the target. Checkpoints are matched by name, in the order they first appear."""
     groups: Dict[str, Dict[str, Any]] = {}
     n = 0
     for r in reports:
-        if r.excluded or not r.plan:
+        if not r.plan:
             continue
         n += 1
         for row in r.checkpoint_rows():
@@ -1024,8 +1147,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
     """
     history = [r for r in (history or []) if r.assignment_id != a.id]
     hist_a = [x for x in (history_assignments or []) if x.id != a.id]
-    rs = [r for r in a.reports if not r.excluded]
-    times = [float(r.active_s) for r in rs]
+    times = [float(r.active_s) for r in a.reports]
     wall, brk = a.wall_total(), a.break_total()
     active = a.active_finished() + a.active_aside() + (a.cur.active_exact if a.in_progress else 0.0)
 
@@ -1042,13 +1164,13 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
     sessions = []
     for s in a.sessions:
         srs = a.session_reports(s.id)
-        srs_inc = [r.active_s for r in srs if not r.excluded]
         sessions.append({
             "session_id": s.id, "date": local_date(s.start_ts),
             "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
             "wall_s": s.wall(), "reports": len(srs),
-            "mean_report_s": statistics.mean(srs_inc) if srs_inc else None,
-            "break_s": sum(b.duration() for b in breaks if b.session_id == s.id) + a.discarded_total(s.id),
+            "mean_report_s": statistics.mean(r.active_s for r in srs) if srs else None,
+            "break_s": sum(b.duration() for b in breaks if b.session_id == s.id) + a.discarded_total(s.id)
+            + a.removed_total(s.id),
             "break_count": sum(1 for b in breaks if b.session_id == s.id),
             "overhead_s": sum(o.duration() for o in overhead if o.session_id == s.id),
         })
@@ -1075,7 +1197,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
         "created_ts": s_to_iso(a.created_ts), "completed_ts": s_to_iso(a.completed_ts),
         "date_from": local_date(first_ts) if first_ts else "",
         "date_to": local_date(last_ts) if last_ts else "",
-        "n_total": a.n_total, "graded": a.graded, "excluded": a.excluded_count,
+        "n_total": a.n_total, "graded": a.graded,
         "target_s": a.target_s,
         "target_changes": [{"ts": s_to_iso(c.ts), "old": c.old, "new": c.new}
                            for c in a.param_changes if c.field == "target_s"],
@@ -1112,10 +1234,13 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
         "half_change_s": (statistics.mean(second) - statistics.mean(first)) if first and second else None,
         "remaining": a.remaining,
         "discarded": [{"report_index": r.index, "active_s": r.active_s} for r in a.discarded],
+        "adjustments": [x.to_dict() for x in a.adjustments],
+        "added_s": a.added_total(), "removed_s": a.removed_total(),
         "set_aside": [{"report_index": x.index, "label": x.label, "active_s": iround(x.active_exact)} for x in a.aside],
         "cumulative_balance": cum_balance,
         "checkpoints": checkpoint_summary(a.reports),
         "report_rows": [r.to_dict() for r in a.reports],
         "break_rows": [b.to_dict(a.id) for b in breaks],
+        "removed_break_rows": [dict(b.to_dict(a.id), count_as=b.removed_as) for b in a.removed_breaks],
         "overhead_rows": [o.to_dict(a.id) for o in overhead],
     }

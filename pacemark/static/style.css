@@ -146,7 +146,6 @@ a { color: var(--text); }
   border-radius: 6px; padding: 4px 8px; min-height: 30px; cursor: pointer; font: inherit; font-size: .85rem;
 }
 .icon-btn:hover { background: var(--fill); color: var(--text); }
-.icon-btn[aria-pressed="true"] { color: var(--warn); }
 
 .row-wrap { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
@@ -302,6 +301,24 @@ legend + * { clear: both; }
 .timer { font-size: 23cqw; font-weight: 600; line-height: 1; letter-spacing: -.02em; font-feature-settings: "tnum"; }
 .timer.timer-long { font-size: 17cqw; }
 .ring-of { margin-top: 6px; color: var(--muted); font-size: max(.8rem, 5.2cqw); }
+/* While a report is timed or paused, clicking the timer opens a field to correct its elapsed time. */
+.timer.is-editable, .mini-timer.is-editable { cursor: pointer; border-radius: 10px; transition: background-color .15s; }
+.timer.is-editable { padding: 0 .08em; margin: 0 -.08em; }
+.mini-timer.is-editable { padding: 0 4px; margin: 0 -4px; border-radius: 6px; }
+.timer.is-editable:hover, .mini-timer.is-editable:hover { background: var(--fill); }
+.timer.is-editable:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+/* The field uses the timer's type and stays centred inside the ring's hollow. Its width is a share of the
+   ring: "mm:ss" fits at full size, and longer text switches to the smaller size (.edit-long). */
+.timer-edit {
+  justify-self: center; box-sizing: border-box; width: 62cqw; min-width: 0; padding: .04em .12em; margin: 0;
+  border: 0; border-radius: 10px; text-align: center;
+  font: 500 17cqw/1.1 var(--mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums;
+  background: var(--fill); color: var(--text);
+}
+.timer-edit.edit-long { font-size: 12.5cqw; }
+#cur-timer-hint { white-space: nowrap; }
+.timer-edit:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 45%, transparent); }
+.timer-edit[aria-invalid="true"] { box-shadow: 0 0 0 2px var(--bad); }
 
 .current-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 /* The head buttons fill the rest of the title's line, right-aligned. When both don't fit there,
@@ -345,6 +362,11 @@ legend + * { clear: both; }
 .chip[aria-pressed="true"] { background: var(--break-strong); color: #fff; }
 .overhead-panel .chip[aria-pressed="true"] { background: var(--overhead-strong); }
 .break-panel .input { background: var(--surface); }
+/* "Still on break?" check: inside the break panel, never blocking the page */
+.break-check { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--surface); }
+.break-check-text { margin: 0; font-weight: 600; }
+.break-check-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.break-check-actions .btn-primary { background: var(--break-strong); }
 .head-btn {
   font: inherit; font-size: .9rem; font-weight: 500; padding: 4px 10px; min-height: 28px;
   border: 0; border-radius: 8px; background: none; color: var(--overhead); cursor: pointer;
@@ -442,13 +464,11 @@ legend + * { clear: both; }
 .table tr:last-child td { border-bottom: 0; }
 .table .num { text-align: right; white-space: nowrap; font-family: var(--mono); }
 .table .act { text-align: right; white-space: nowrap; width: 1%; }
-.table tr.excluded td:first-child, .table tr.excluded td.num { opacity: .5; text-decoration: line-through; }
 .table .lbl { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table .lbl input { width: 100%; min-width: 100px; padding: 4px 8px; min-height: 30px; border: 0; border-radius: 6px; font: inherit; background: var(--fill); color: var(--text); box-shadow: 0 0 0 2px var(--focus); }
 .kind { font-size: .75rem; font-weight: 600; padding: 2px 8px; border-radius: 6px; }
 .kind-break { color: var(--break); background: color-mix(in srgb, var(--break) 14%, transparent); }
 .kind-overhead { color: var(--overhead); background: color-mix(in srgb, var(--overhead) 14%, transparent); }
-.tag { font-size: .72rem; font-weight: 600; color: var(--muted); background: var(--fill); padding: 1px 7px; border-radius: 6px; margin-left: 6px; }
 
 /* ---------------------------------------------------------------- footer and popover */
 .footer { display: flex; gap: 10px; justify-content: center; align-items: center; flex-wrap: wrap; }
@@ -476,7 +496,7 @@ kbd { font: 500 .7rem var(--mono); padding: 1px 6px; border: .5px solid var(--se
   overscroll-behavior: contain; /* scrolling past a popup's end doesn't scroll the page */
 }
 /* The page behind an open popup doesn't scroll. The gutter keeps a desktop scrollbar's space, so the page doesn't shift. */
-html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
+html:has(dialog:modal) { overflow: hidden; scrollbar-gutter: stable; }
 .modal-wide { width: min(680px, calc(100vw - 32px)); }
 .modal::backdrop { background: rgba(0, 0, 0, .4); }
 .modal h2 { font-size: 1.15rem; margin-bottom: 12px; }
@@ -495,7 +515,7 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 /* ---------------------------------------------------------------- type: uppercase monospace for labels and headings */
 /* Sans stays for prose and what people type: report labels in tables, reasons, sub-lines, captions. */
 .topbar h1, .topbar-tracker #t-meta, .crumb, .current-title, .state-badge, .head-btn, .btn-huge, .footer .btn,
-.card h2, .group > h2, .stat-k, .table th, .cell-k, .kind, .tag, .legend, .break-label, .chip, .pill, .btn-small,
+.card h2, .group > h2, .stat-k, .table th, .cell-k, .kind, .legend, .break-label, .chip, .pill, .btn-small,
 .glyph, .segbar-foot, .ring-of, .aside-k, .aside-n {
   font-family: var(--mono); text-transform: uppercase; letter-spacing: .08em;
 }
@@ -515,7 +535,7 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .timer { font-weight: 500; }
 .table th { font-size: .66rem; letter-spacing: .1em; }
 .cell-k { font-size: .78rem; font-weight: 500; }
-.kind, .tag { font-size: .64rem; letter-spacing: .1em; }
+.kind { font-size: .64rem; letter-spacing: .1em; }
 .legend { font-size: .66rem; }
 .break-label { font-size: .78rem; letter-spacing: .12em; }
 .ring-of { letter-spacing: .1em; }
@@ -532,7 +552,6 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .segbar i { flex: 1; min-width: 0; height: 12px; border-radius: 3px; background: var(--fill-2); }
 .segbar .seg-done { background: var(--text); }
 .segbar .seg-over { background: var(--bad); }
-.segbar .seg-x { background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); }
 .segbar .seg-aside { background: color-mix(in srgb, var(--text) 30%, transparent); }
 .segbar .seg-cur { background: transparent; box-shadow: inset 0 0 0 1.5px var(--accent); }
 .segbar-foot { display: flex; justify-content: space-between; gap: 12px; font-size: .64rem; letter-spacing: .1em; color: var(--muted); }
@@ -542,6 +561,45 @@ html:has(dialog[open]) { overflow: hidden; scrollbar-gutter: stable; }
 .spark i { flex: 1; min-width: 0; border-radius: 2px 2px 0 0; background: var(--faint); }
 .spark i.over { background: var(--bad); }
 .spark::after { content: ""; position: absolute; left: 0; right: 0; bottom: var(--target, 80%); border-top: 1px dashed var(--muted); }
+
+/* The Session average tile opens the trend popup. */
+.stat-open { cursor: pointer; transition: background-color .12s; }
+.stat-open:hover { background: color-mix(in srgb, var(--fill) 60%, var(--surface)); }
+.stat-open:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+/* Report times over the whole assignment. The modal is centred; the hover preview is placed next to the tile. */
+.trend-dlg { width: min(600px, calc(100vw - 32px)); }
+.trend-dlg.peek { position: fixed; inset: auto; margin: 0; z-index: 40; border: .5px solid var(--sep); box-shadow: 0 10px 30px rgba(0,0,0,.18); }
+.trend-dlg.peek .modal-actions { display: none; }
+.trend-dlg h2 { margin-bottom: 4px; }
+.trend-dlg .small { margin-bottom: 10px; }
+.trend-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .78rem; color: var(--muted); margin-bottom: 8px; }
+.trend-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.trend-legend .sw { display: inline-block; width: 14px; height: 10px; border-radius: 2px; }
+.trend-legend .sw-bar { background: var(--faint); }
+.trend-legend .sw-over { background: color-mix(in srgb, var(--bad) 70%, transparent); }
+.trend-legend .sw-target { height: 0; border-top: 2px dashed var(--muted); }
+.trend-legend .sw-roll { height: 0; border-top: 2px solid var(--text); }
+.trend-legend .sw-sess { width: 0; height: 12px; border-left: 1px solid var(--muted); }
+.trend-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: 170px auto; column-gap: 8px; }
+.trend-y { position: relative; min-width: 3.4em; font: .7rem var(--mono); color: var(--muted); }
+.trend-y span { position: absolute; right: 0; transform: translateY(-50%); white-space: nowrap; }
+.trend-svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.trend-svg .hit { fill: transparent; }
+.trend-svg .bar { fill: var(--faint); }
+.trend-svg .bar.over { fill: color-mix(in srgb, var(--bad) 70%, transparent); }
+.trend-svg g:hover .bar { fill: var(--muted); }
+.trend-svg g:hover .bar.over { fill: var(--bad); }
+.trend-svg line, .trend-svg path, .trend-svg polyline { fill: none; vector-effect: non-scaling-stroke; pointer-events: none; }
+.trend-svg .grid { stroke: var(--sep); stroke-width: 1; }
+.trend-svg .base { stroke: var(--muted); stroke-width: 1; }
+.trend-svg .sess { stroke: var(--muted); stroke-width: 1; }
+.trend-svg .target { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.trend-svg .roll { stroke: var(--text); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend-x { grid-column: 2; position: relative; height: 1.5em; font: .7rem var(--mono); color: var(--muted); }
+.trend-x span { position: absolute; top: 4px; padding-left: 3px; white-space: nowrap; }
+.trend-means { margin-top: 10px; }
+.trend-means .trend-total td { font-weight: 600; border-bottom: 0; }
 
 /* Deviation from target per report, centred on zero. */
 .devbar { position: relative; display: inline-block; width: 48px; height: 6px; margin-left: 8px; vertical-align: middle; border-radius: 3px; background: var(--fill-2); }
