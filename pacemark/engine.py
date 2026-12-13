@@ -84,7 +84,6 @@ class Report:
     active_exact: float
     break_s_within: float
     target_s: int
-    excluded: bool = False
     assignment_id: str = ""
 
     @property
@@ -116,7 +115,6 @@ class Report:
             "target_s": self.target_s,
             "deviation_s": self.deviation_s,
             "deviation_pct": round(self.deviation_pct, 2),
-            "excluded": self.excluded,
         }
 
 
@@ -235,10 +233,6 @@ class Assignment:
         return self.n_total - self.graded - len(self.aside)
 
     @property
-    def excluded_count(self) -> int:
-        return sum(1 for r in self.reports if r.excluded)
-
-    @property
     def open_session(self) -> Optional[Session]:
         if self.sessions and self.sessions[-1].end_ts is None:
             return self.sessions[-1]
@@ -329,12 +323,10 @@ class Assignment:
 
     def pace(self, history: Optional[List[Report]] = None) -> Dict[str, Any]:
         """Per-report pace used for projections (§5.3) and which basis was used."""
-        rs = [r for r in self.reports if not r.excluded]
-        if len(rs) >= 3:
-            return {"pace_s": statistics.mean(r.active_s for r in rs), "basis": "assignment"}
-        hist = [r for r in (history or []) if not r.excluded]
-        if hist:
-            ratio = statistics.mean(r.active_s / r.target_s for r in hist)
+        if len(self.reports) >= 3:
+            return {"pace_s": statistics.mean(r.active_s for r in self.reports), "basis": "assignment"}
+        if history:
+            ratio = statistics.mean(r.active_s / r.target_s for r in history)
             return {"pace_s": ratio * self.target_s, "basis": "historical"}
         return {"pace_s": float(self.target_s), "basis": "target"}
 
@@ -633,8 +625,7 @@ class Assignment:
         raise EventError(f"No finished report #{idx}")
 
     def _report_excluded(self, ts: float, p: Dict[str, Any]) -> None:
-        r = self._find_report(p)
-        r.excluded = bool(p.get("excluded", not r.excluded))
+        pass  # The exclude feature was removed; the event is kept so old events logs still load.
 
     def _report_labeled(self, ts: float, p: Dict[str, Any]) -> None:
         label = str(p.get("label", "") or "").strip()
@@ -720,7 +711,7 @@ class Assignment:
             "id": self.id, "name": self.name, "course": self.course,
             "n_total": self.n_total, "target_s": self.target_s, "status": self.status,
             "created_ts": s_to_iso(self.created_ts), "completed_ts": s_to_iso(self.completed_ts),
-            "graded": self.graded, "remaining": self.remaining, "excluded": self.excluded_count,
+            "graded": self.graded, "remaining": self.remaining,
             "in_progress": self.in_progress,
             "current": {
                 "index": self.cur.index, "label": self.cur.label,
@@ -781,8 +772,8 @@ class Assignment:
 # --------------------------------------------------------------------------- statistics
 
 def deviation_stats(reports: Iterable[Report]) -> Dict[str, Any]:
-    """§5.4 statistics over non-excluded reports."""
-    rs = [r for r in reports if not r.excluded]
+    """§5.4 statistics over finished reports."""
+    rs = list(reports)
     n = len(rs)
     if n == 0:
         return {"count": 0, "mean_dev_s": None, "mad_s": None, "mean_dev_pct": None, "on_target_rate": None}
@@ -840,8 +831,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
     """
     history = [r for r in (history or []) if r.assignment_id != a.id]
     hist_a = [x for x in (history_assignments or []) if x.id != a.id]
-    rs = [r for r in a.reports if not r.excluded]
-    times = [float(r.active_s) for r in rs]
+    times = [float(r.active_s) for r in a.reports]
     wall, brk = a.wall_total(), a.break_total()
     active = a.active_finished() + a.active_aside() + (a.cur.active_exact if a.in_progress else 0.0)
 
@@ -858,12 +848,11 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
     sessions = []
     for s in a.sessions:
         srs = a.session_reports(s.id)
-        srs_inc = [r.active_s for r in srs if not r.excluded]
         sessions.append({
             "session_id": s.id, "date": local_date(s.start_ts),
             "start_ts": s_to_iso(s.start_ts), "end_ts": s_to_iso(s.end_ts),
             "wall_s": s.wall(), "reports": len(srs),
-            "mean_report_s": statistics.mean(srs_inc) if srs_inc else None,
+            "mean_report_s": statistics.mean(r.active_s for r in srs) if srs else None,
             "break_s": sum(b.duration() for b in breaks if b.session_id == s.id) + a.discarded_total(s.id),
             "break_count": sum(1 for b in breaks if b.session_id == s.id),
             "overhead_s": sum(o.duration() for o in overhead if o.session_id == s.id),
@@ -891,7 +880,7 @@ def summary_stats(a: Assignment, history: Optional[List[Report]] = None,
         "created_ts": s_to_iso(a.created_ts), "completed_ts": s_to_iso(a.completed_ts),
         "date_from": local_date(first_ts) if first_ts else "",
         "date_to": local_date(last_ts) if last_ts else "",
-        "n_total": a.n_total, "graded": a.graded, "excluded": a.excluded_count,
+        "n_total": a.n_total, "graded": a.graded,
         "target_s": a.target_s,
         "target_changes": [{"ts": s_to_iso(c.ts), "old": c.old, "new": c.new}
                            for c in a.param_changes if c.field == "target_s"],

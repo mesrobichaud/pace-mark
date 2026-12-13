@@ -129,17 +129,21 @@ class AcceptanceCriteria(unittest.TestCase):
         # session stats only cover reports finished in the current session
         self.assertEqual(deviation_stats(a.session_reports())["count"], 1)
 
-    def test_ac6_excluded_report(self):
+    def test_old_excluded_event_is_ignored(self):
+        # The exclude feature was removed. Old events logs still load, and the report counts in the statistics.
         log = three_reports()
         log.add(REPORT_EXCLUDED, report_index=2, excluded=True)
         a = log.replay()
         self.assertEqual(a.graded, 3)
         self.assertEqual(a.remaining, 7)
         st = deviation_stats(a.reports)
-        self.assertEqual(st["count"], 2)
-        self.assertAlmostEqual(st["mean_dev_s"], (-60 + 30) / 2)
-        log.add(REPORT_EXCLUDED, report_index=2, excluded=False)
-        self.assertEqual(deviation_stats(log.replay().reports)["count"], 3)
+        self.assertEqual(st["count"], 3)
+        self.assertAlmostEqual(st["mean_dev_s"], 10.0)
+        self.assertEqual(a.pace()["basis"], "assignment")
+        self.assertAlmostEqual(a.pace()["pace_s"], (840 + 960 + 930) / 3)
+        self.assertNotIn("excluded", a.reports[1].to_dict())
+        log.wait(100).add(REPORT_FINISHED)  # later events still apply
+        self.assertEqual(log.replay().graded, 4)
 
     def test_ac7_target_change_keeps_earlier_targets(self):
         log = three_reports()
