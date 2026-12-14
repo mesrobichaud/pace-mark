@@ -2,8 +2,8 @@
  *
  * index.html loads this script just before app.js. It runs the app's Python engine, store and API
  * in this tab with Pyodide, and answers the page's /api/ requests from that Python, so app.js runs
- * unchanged. Data is kept in Pyodide's in-memory file system. Nothing is saved or sent, and a
- * reload starts a new scenario.
+ * unchanged. Data is kept in Pyodide's in-memory file system. Nothing the demo makes is saved or
+ * sent, and a reload starts a new scenario. The only request out is a beacon.
  *
  * URL options: ?scenario=<name> picks the situation, and ?seed=<n> repeats a history.
  */
@@ -14,6 +14,13 @@
   const params = new URLSearchParams(location.search);
   const seed = /^\d+$/.test(params.get('seed') || '') ? Number(params.get('seed')) : Math.floor(Math.random() * 1e9);
   const wanted = params.get('scenario') || '';
+
+  const VISIT_LOG = 'https://pace-mark-internal-visit-log.vercel.app/api/hit';
+  if (VISIT_LOG && location.hostname === 'mesrobichaud.github.io') {
+    try {
+      navigator.sendBeacon(`${VISIT_LOG}?p=${encodeURIComponent(location.pathname)}`);
+    } catch (e) { /* A blocked or failed beacon must not stop the demo. */ }
+  }
 
   // Start fresh on every load. Forget the previous demo's cached state, queue and drafts, but
   // keep the theme choice, pm.theme.
