@@ -121,22 +121,18 @@
     welcomeDlg.setAttribute('aria-labelledby', 'demo-welcome-title');
     welcomeDlg.innerHTML = `
       <button type="button" class="demo-close" data-choice="" aria-label="Close and start in a random state">&times;</button>
-      <h2 id="demo-welcome-title">Try PaceMark</h2>
+      <h2 id="demo-welcome-title">Try PaceMark: a better way to do grading</h2>
       <div class="demo-welcome-body">
-      <p>This demo starts you partway through marking an assignment, with a made-up history behind it.
-        Use it to try the timer in different marking states: on track, close to the target, over time,
+      <p>Once you begin, the Scenario menu at
+        the top of the page  can be used to switch to another state at any time: on track, close to the target, over time,
         on a break or doing overhead.</p>
-      <p>Press <kbd>Enter</kbd> to finish a report and <kbd>Space</kbd> to pause. The Scenario menu at
-        the top of the page switches to another state at any time.</p>
-      <p class="muted">The demo doesn't log or save anything. It all happens in this tab and is gone
-        when you close or reload it. To track your own marking, install PaceMark: see the
-        <a href="${README}" target="_blank" rel="noopener">README</a>.</p>
+      <p class="muted">The demo doesn't log or save anything. To track your own marking, consider installing <a href="${README}" target="_blank" rel="noopener">PaceMark</a>.</p>
       </div>
       <div class="modal-options">
         <button type="button" class="btn btn-primary" data-choice="" autofocus>Start in a random state
-          <small>Reports already marked, in one of the states above</small></button>
-        <button type="button" class="btn" data-choice="fresh">Start with a new assignment
-          <small>No reports marked yet. Its details open in Settings first.</small></button>
+          <small>Synthetic data populates an assignment in progress. </small></button>
+        <button type="button" class="btn" data-choice="fresh">Create a new assignment
+          <small>Fill out assignment details in Settings first.</small></button>
       </div>`;
     document.body.appendChild(welcomeDlg);
     return new Promise((resolve) => {
