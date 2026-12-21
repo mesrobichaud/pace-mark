@@ -200,6 +200,21 @@ def _blocks(st: Dict[str, Any]) -> List[Block]:
                   [[f"Session {s['session_id']} ({s['date']})", _dur(s["mean_report_s"])]
                    for s in st["sessions"]], "lr"))
 
+    # ---- 4b. Checkpoints, only for assignments timed with them
+    cp = st["checkpoints"]
+    if cp["rows"]:
+        n = cp["reports"]
+        b.append(("h2", "Checkpoints"))
+        b.append(("p", f"Mean time in each checkpoint over {n} report{'s' if n != 1 else ''}, "
+                       "against its expected time (its share of the target). A part not reached before Finish "
+                       "counts as 00:00. Reached on time: the share of reports that reached the end of the part "
+                       "by its expected time."))
+        b.append(("table", ["Checkpoint", "Reports", "Mean time", "Expected", "Difference", "Share of report time",
+                            "Share of target", "Reached on time"],
+                  [[r["name"], _num(r["count"]), _dur(r["mean_s"]), _dur(r["expected_s"]), _sdur(r["diff_s"]),
+                    _rate(r["share_of_time"]), _rate(r["share_of_target"]), _rate(r["on_time_rate"])]
+                   for r in cp["rows"]], "lrrrrrrr"))
+
     # ---- 5. Deviation
     b.append(("h2", "Deviation statistics"))
     has_hist = bool(hv["count"])

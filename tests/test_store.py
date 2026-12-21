@@ -184,6 +184,30 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(EventError):
             other.import_events(text)  # already exists
 
+    def test_no_checkpoints_csv_without_checkpoints(self):
+        aid = self.make()
+        self.run_ac1(aid)
+        self.assertFalse((self.dir / aid / f"{aid}_checkpoints.csv").exists())
+        payload = json.loads(read_csv(self.dir / aid / f"{aid}_events.csv")[0]["payload"])
+        self.assertNotIn("checkpoints", payload)
+
+    def test_checkpoints_csv(self):
+        a = self.store.create_assignment("Lab 4", "", 5, 600, ts_ms=int(T0 * MS),
+                                         checkpoints=[{"name": "Q1", "target_s": 120}, {"name": "Q2"}])
+        aid = a.id
+        self.ev(aid, engine.SESSION_START, 0)
+        self.ev(aid, engine.CHECKPOINT_REACHED, 150, report_index=1, checkpoint=1)
+        self.ev(aid, engine.REPORT_FINISHED, 500)
+        rows = read_csv(self.dir / aid / f"{aid}_checkpoints.csv")
+        self.assertEqual([(r["checkpoint"], r["name"], r["active_s"], r["expected_s"], r["deviation_s"],
+                           r["ended_by"]) for r in rows],
+                         [("1", "Q1", "150", "120", "30", "next part"), ("2", "Q2", "350", "480", "-130", "finish")])
+        self.ev(aid, engine.ASSIGNMENT_COMPLETED, 501)
+        md = (self.dir / aid / f"{aid}_summary.md").read_text()
+        self.assertIn("## Checkpoints", md)
+        self.assertIn("| Q1 | 1 | 02:30 | 02:00 | +00:30 |", md)
+        self.assertTrue(Store(self.dir).assignments[aid].checkpoints)  # replays from events.csv
+
 
 class ServerTests(unittest.TestCase):
     @classmethod
